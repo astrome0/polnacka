@@ -34,7 +34,7 @@ export class Reactions {
     if (!m.driver || m.react || this.list.length >= 2) return;
     const L = m.driver.look, old = L.age === 'old';
     const r = L.temper * 0.75 + (1 - L.calm) * 0.25 + R(-0.12, 0.12) - (old ? 0.18 : 0);
-    // (Patrik wants the good stuff more often: roughly drag 37 %, bang 25 %, shout 16 %, phone 12 %, shaken 10 %)
+    // (we want the good stuff more often: roughly drag 37 %, bang 25 %, shout 16 %, phone 12 %, shaken 10 %)
     const kind = r < 0.12 ? 'shaken' : r < 0.24 ? 'phone' : r < 0.36 ? 'shout' : r < 0.55 ? 'bang' : 'drag';
     const a = { m, kind, old, state: 'settle', t: 0, phase: 0, yaw: m.heading, person: null, hits: 0, said: 0, look: L };
     m.react = a; this.list.push(a);

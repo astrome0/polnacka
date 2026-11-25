@@ -93,7 +93,7 @@ function locate(x, z) {
   // follows it for its first 100 m, but measures the distance from the road a little differently (the grid
   // measures in its warped frame: 0.3–0.7 m off at 12 m out), and the height of the land depends on that
   // distance (ditches, bumps): switching from one measure to the other made a step in the land and a wedge
-  // in the paint (Patrik's 1263,-722). So the two are blended by mf (0 at the edge of the massif, 1 over
+  // in the paint (the 1263,-722). So the two are blended by mf (0 at the edge of the massif, 1 over
   // the next ~60 m, where the mountain road is nearly on the grid road still) instead of switched.
   if (serpAt(x, z) && SP.d < g0 + 3) {
     L.mainD = mix(g0, SP.d, mf); L.mainS = mix(gs, SP.s, mf); L.mainAlong = mix(ga, SP.along, mf);
@@ -725,11 +725,11 @@ function serpAt(x, z) {
     segDist(R, i, x, z);
     // Behind the first point of a road there is no road (it carries on as the grid road, which has its own
     // distance there): a round cap would claim points a few metres off the line with a bigger distance,
-    // and the paint would jump (Patrik's spot at 1263,-722).
+    // and the paint would jump (the spot at 1263,-722).
     if (SG.raw < 0 && (i === 0 || R.brk[i - 1])) continue;
     const T = mix(R.T[i], R.T[i + 1], SG.t);
     // the pull of the land onto the road fades in over the road's first 80 m: starting at full strength
-    // it cut a step of a metre or more across the hillside right at the first point (Patrik's wedge)
+    // it cut a step of a metre or more across the hillside right at the first point (the wedge)
     if (SP.n < 16) { SPd[SP.n] = d; SPt[SP.n] = T; SPf[SP.n] = sstep(0, 80, mix(R.D[i], R.D[i + 1], SG.t)); SP.n++; }
     if (d < SP.d) { SP.d = d; SP.s = (SG.side < 0 ? -d : d) * R.flip[i]; SP.along = mix(R.S[i], R.S[i + 1], SG.t); }
   }

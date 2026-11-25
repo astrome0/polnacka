@@ -125,7 +125,7 @@ export const CARS = [
     // (the whole tractor sits 0.4 m back on its centre of mass, z0: nearly half its weight on the front wheels,
     // as with real front weights; with the cab over the centre it reared over backwards on every hill)
     // a diesel that tops out at 2400 rpm through a crawler box: about 7 km/h in first, 40 at the top
-    // Springs (2026-11-18, Patrik: "moc se houpe, správný traktor neskáče"): with k 70000 it sank 0.137 m
+    // Springs (2026-11-18, player: "moc se houpe, správný traktor neskáče"): with k 70000 it sank 0.137 m
     // of its 0.14 under its own weight, so it rode on the bump stops (55–110 hits in 14 s over a field)
     // and threw itself about. Now it sinks 0.12 of 0.32, the big tyres roll over small bumps (bumpK), and
     // the centre of mass sits at 0.7 (1.0 rolled it over in a 25 km/h slalom on a field). Measured on
@@ -381,7 +381,7 @@ function classify(spec, z, row) {
     // a tub: closed up to the belt, open above it between the engine cover and the scuttle
     if (z >= m.bumpF && row < BELT_ROW) return 'bumperF';
     if (z <= m.bumpR && row < BELT_ROW) return 'bumperR';
-    // the cockpit's sides are open down to the sill: only the cage frames it (Patrik: "rám je hezčí jen tak")
+    // the cockpit's sides are open down to the sill: only the cage frames it ( "rám je hezčí jen tak")
     if (row >= SILL_ROW && z > m.tail && z < m.cowl) return 'hole';
     if (row >= BELT_ROW + 1 && z > m.cowl && z < m.hoodEnd) return 'hood';
     if (row >= BELT_ROW + 1 && z < m.tail && z > m.bumpR) return 'trunk';
@@ -788,7 +788,7 @@ function stretch(mesh, a, b) {
 
 // A wheel to the height its suspension puts it at (y, in the car's frame). Up to vis.maxY (the tractor's
 // rear wheels, under fixed fenders) it just moves; above it the tyre squashes instead: its top stays at
-// maxY + r and its bottom stays on the ground (y - r). vis.y keeps the physics' own height (multiplayer sends it).
+// maxY + r and its bottom stays on the ground (y - r). vis.y keeps the physics' own height.
 export function placeWheel(vis, y) {
   vis.y = y;
   const M = vis.maxY, st = vis.steer;
@@ -821,9 +821,9 @@ function buildTractor(spec, env, hull, wheels, pf, paint, trimM, chrome, darkM, 
   };
   // Rear fenders: a wide sheet over each big wheel, clear of its lugs (the chevron bars stand out to
   // 1.12 R, buildWheel). Bolted to the body over where the hub sits at rest: they don't ride up and down
-  // with the wheel (Patrik, 2026-11-18). The suspension lifts the wheel up to 0.29 m above that, so the
+  // with the wheel ( 2026-11-18). The suspension lifts the wheel up to 0.29 m above that, so the
   // wheel stops 3 cm up (maxY) and its tyre squashes from there on (placeWheel): the lugs never come
-  // through the sheet and there is no gap a hand wide either. No raised lip along the edge (Patrik: "ta
+  // through the sheet and there is no gap a hand wide either. No raised lip along the edge ( "ta
   // vyvýšenina"), and it ends level with the hub behind the wheel instead of hanging down towards the ground.
   const LUG = 1.12, RIN = R * LUG + 0.06, RINF = RF * LUG + 0.07;
   for (const t of tails) t.visible = false;      // (the body's own tail lamps sit too low and too close; ours go on the fenders)
@@ -836,11 +836,11 @@ function buildTractor(spec, env, hull, wheels, pf, paint, trimM, chrome, darkM, 
     w.r = R; w.maxY = R + 0.03;
   }
   // the cab's side walls down to the floor, and a little seat on the left one (the buddy seat)
-  // (from in front of the axle to the cab's back wall, not 0.4 m past it: Patrik's "plíšky až moc dozadu")
+  // (from in front of the axle to the cab's back wall, not 0.4 m past it: feedback: plates too far back)
   for (const s of [-1, 1]) { const z0w = spec.axle.r + 0.7, z1w = S[0].z + 0.02; add(box(0.03, 0.5, z0w - z1w, s * (spec.track - W / 2 - 0.09), S[4].low + 0.5, (z0w + z1w) / 2), iron); }
   add(roundedBox(0.34, 0.08, 0.32, spec.buddy[0], spec.buddy[1] - 0.72, spec.buddy[2] - 0.02, 0.03), new THREE.MeshStandardMaterial({ color: 0x24262b, roughness: 0.9 }));
   // front mudguards ride on the steering, so they turn with the wheels, but not up and down with them
-  // (Patrik): placeWheel holds them at the hub's rest height (guardY) and the wheel stops 4 cm up, like the rear
+  // ( placeWheel holds them at the hub's rest height (guardY) and the wheel stops 4 cm up, like the rear
   for (const w of wheels.filter(w => w.front)) {
     w.guard = add(painted(arc(RINF, RINF + 0.025, 0.15, Math.PI * 0.62, WF + 0.1)), paint, w.steer); w.guard.position.x = 0;
     w.guardY = RF; w.r = RF; w.maxY = RF + 0.04;
@@ -856,7 +856,7 @@ function buildTractor(spec, env, hull, wheels, pf, paint, trimM, chrome, darkM, 
   for (const s of [-1, 1]) add(box(0.08, 0.22, 2.0, s * 0.3, 0.72, 1.1 + o), iron);
   add(box(0.5, 0.26, 1.1, 0, 0.66, 0.8 + o), iron);
   // front weights: a stack of grey cast-iron slabs on a carrier, gaps between them, the plate on the lowest
-  // one (in darkM the stack read as one black block, Patrik)
+  // one (in darkM the stack read as one black block, player)
   add(box(0.5, 0.06, 0.34, 0, 0.66, top.z + 0.14), iron);
   const castM = new THREE.MeshStandardMaterial({ color: 0x5c6066, roughness: 0.62, metalness: 0.35, envMap: env, envMapIntensity: 0.6 });
   for (let i = 0; i < 5; i++) {
@@ -878,11 +878,11 @@ function buildTractor(spec, env, hull, wheels, pf, paint, trimM, chrome, darkM, 
   for (const [x, z] of [[0.6, 0.22], [-0.6, 0.22], [0.6, -1.0], [-0.6, -1.0]]) add(box(0.05, roofY - S[4].belt, 0.05, x, (roofY + S[4].belt) / 2, z + o), iron);
   add(box(0.02, 0.03, 0.16, 0.635, 1.9, o), chrome);
   // the rear window is the body's own glass now (marks.flatRear, the strip between the first two stations,
-  // Patrik: "udělat reálné okno oknem"); here only its black frame and the bar across its lower part
+  // player: "udělat reálné okno oknem"); here only its black frame and the bar across its lower part
   const rw = 1.0, rh = 1.0, ry = 1.98, rz = S[0].z - 0.02;
   for (const [w, h, x, y] of [[rw + 0.06, 0.05, 0, ry + rh / 2], [rw + 0.06, 0.05, 0, ry - rh / 2], [0.05, rh, -rw / 2, ry], [0.05, rh, rw / 2, ry], [rw, 0.04, 0, 1.66]]) add(box(w, h, 0.03, x, y, rz), iron);
   // under the cab's back, between the fenders: a plate in the body colour down over the transmission housing
-  // (there was a hole round the plate panel, then a grey plate; Patrik: red over all of it). Not the body
+  // (there was a hole round the plate panel, then a grey plate; player: red over all of it). Not the body
   // paint itself: its shader cuts away everything near the rear wheels, which is why the panel was narrow.
   // Its colour IS the paint's Color object, so the garage repaints it too. Just in front of the body's end
   // (the plate number stays on top), just behind the housing's back face.
@@ -900,7 +900,7 @@ function buildTractor(spec, env, hull, wheels, pf, paint, trimM, chrome, darkM, 
   for (let i = 0; i < 3; i++) add(box(0.26, 0.03, 0.18, 0.74, 0.42 + i * 0.32, 0.32 + o), iron);
   add(box(0.02, 0.86, 0.02, 0.86, 0.85, 0.42 + o), iron);
   add(new THREE.CylinderGeometry(0.015, 0.015, 0.7, 8).translate(0.66, 1.75, 0.26 + o), chrome);
-  // three-point linkage at the back, every piece joined to something (Patrik: the old bars floated behind
+  // three-point linkage at the back, every piece joined to something ( the old bars floated behind
   // it and a pin stood on a plate on the ground): two lower arms from the axle housing back and apart, the
   // top link from the back of the body, a drawbar under the middle with its hitch pin on the end
   const rod = (a, b, t) => {
