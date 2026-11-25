@@ -1,6 +1,6 @@
 # Polňačka
 
-**▶ Play it: https://YOUR-GITHUB-NAME.github.io/polnacka/**
+**Play it: https://astrome0.github.io/polnacka/**
 
 A first-person offroad driving sandbox in the browser, set in Czech farmland and hills: gravel roads, fields, forests,
 a mountain massif, rivers with fords and bridges, villages with traffic and people, races against bots, and a living
@@ -37,7 +37,7 @@ Open the page. Settings and your progress stay in your browser (localStorage); n
 `L` lights · `H` horn · `V` wipers · `B` binoculars (on foot) · `U` drone station · `P` weather · `T` time of day ·
 `M` mute · `0` jump to the mountains · `Esc` menu.
 
-**Phone / tablet (landscape):** ◀ ▶ steer, PLYN gas, BRZDA brake, RUČNÍ handbrake, NITRO. Drag anywhere to look round.
+**Phone / tablet (landscape):** steer, PLYN gas, BRZDA brake, RUČNÍ handbrake, NITRO. Drag anywhere to look round.
 On foot and with the drone, a floating stick on the left walks/flies. The door button gets in or out (stop the car first),
 the drone button flies the drone, ⋯ opens more. Buttons can be dragged and resized.
 Phones start on **low** quality; change it in the menu. Try the touch controls on a computer with `?touch=1`.
