@@ -1,12 +1,17 @@
 // Bakes chunks off the main thread: heights, normals, albedo, crop tufts, scattered objects.
-import { CHUNK, KIND, OBJ, SUN_AZ, height, heightMesh, surface, objects, hash2, noise, roadAt, waterAt, bridges, forestType, forestClearing, trackDist, FOREST } from './world.js';
+import { CHUNK, KIND, OBJ, SUN_AZ, height, heightMesh, surface, objects, hash2, noise, roadAt, waterAt, bridges, forestType, forestClearing, trackDist, FOREST, SEASON, waysIn, bankAt } from './world.js';
+import { writePit, grooveCorners, LID_V, PIT_V, BANK, SNOW, SLUSH, SLUSH_HI, RUT_EARTH, RUT_DIRT } from './pits.js';
 
-const SHADE = { [OBJ.BEECH]: [7, 0.45], [OBJ.SPRUCE]: [4.5, 0.42], [OBJ.BIRCH]: [3.8, 0.28], [OBJ.OAK]: [9, 0.5], [OBJ.BUSH]: [3, 0.34], [OBJ.BARN]: [7, 0.4], [OBJ.HOUSE]: [6.5, 0.4], [OBJ.CHURCH]: [10, 0.4], [OBJ.CRAG]: [1.3, 0.38], [OBJ.PINE]: [2.4, 0.4] };
+const SHADE = { [OBJ.BEECH]: [7, 0.45], [OBJ.SPRUCE]: [4.5, 0.42], [OBJ.BIRCH]: [3.8, 0.28], [OBJ.OAK]: [9, 0.5], [OBJ.BUSH]: [3, 0.34], [OBJ.BARN]: [7, 0.4], [OBJ.HOUSE]: [6.5, 0.4], [OBJ.CHURCH]: [10, 0.4], [OBJ.CRAG]: [1.3, 0.38], [OBJ.PINE]: [2.4, 0.4], [OBJ.SNAG]: [1.1, 0.18] };
 // tuft placement per surface: [atlas cell, height, width, chance]
 const TUFT = {
   [KIND.WHEAT]: [0, 0.98, 1.05, 1], [KIND.RAPE]: [1, 1.2, 1.15, 1], [KIND.GREEN]: [2, 0.42, 0.95, 1],
   [KIND.MEADOW]: [3, 0.42, 1.0, 0.95], [KIND.STUBBLE]: [6, 0.2, 0.9, 0.85], [KIND.VERGE]: [3, 0.62, 1.0, 1], [KIND.FOREST]: [5, 0.78, 1.35, 0.86], [KIND.BANK]: [3, 0.95, 1.2, 1],
+  [KIND.MARSH]: [18, 0.75, 1.1, 0.95], [KIND.REED]: [16, 2.3, 1.15, 1],
 };
+// the bog's plants, picked in patches like the forest floor: [atlas cell, height, width, own colours, weight]
+const BOG = [[18, 0.75, 1.1, 1, 44], [19, 0.55, 0.9, 1, 5], [3, 0.5, 1.0, 0, 26], [7, 0.8, 1.05, 0, 10], [null, 0, 0, 0, 15]]
+  .map((e, i, l) => ({ cell: e[0], h: e[1], w: e[2], raw: e[3], to: l.slice(0, i + 1).reduce((a, q) => a + q[4], 0) / l.reduce((a, q) => a + q[4], 0) }));
 // forest undergrowth per forest type (world.js FOREST): [atlas cell, height, width, own colours, weight].
 // A null cell leaves the spot bare. Cells 8+ are the forest rows of the atlas.
 const FLOOR = [
@@ -35,7 +40,7 @@ function waterSheet(ox, oz, n, h, W, shade, texN) {
     if (!t.on) { pos[p * 3 + 1] = y - 1; attr[p * 4] = -1; continue; }
     // a dip well past the bank is not a pool
     const depth = t.edge > 1.5 ? Math.min(-0.2, t.lvl - y) : t.lvl - y;
-    pos[p * 3 + 1] = t.lvl; attr[p * 4] = depth; attr[p * 4 + 1] = t.fx * t.sp; attr[p * 4 + 2] = t.fz * t.sp; attr[p * 4 + 3] = t.foam;
+    pos[p * 3 + 1] = t.lvl; attr[p * 4] = depth; attr[p * 4 + 1] = t.fx * t.sp; attr[p * 4 + 2] = t.fz * t.sp; attr[p * 4 + 3] = t.kind === 4 || (SEASON.frozen && t.kind === 3) ? -1 : t.foam;   // (-1: still water: a bog pool, dark and peaty; in winter, ice)
     if (depth > 0) { wet[p] = 1; any = true; }
   }
   if (!any) return null;
@@ -100,7 +105,9 @@ function bake(cx, cz, near, lite) {
   const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), uv = new Float32Array(total * 2);
   // one extra ring of samples outside the chunk keeps normals continuous over the borders
   const W = V + 2, h = new Float32Array(W * W);
-  for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) h[j * W + i] = heightMesh(ox + (i - 1) * cell, oz + (j - 1) * cell);
+  // (winter edition: the snow is a layer of its own, the land is drawn at its top; the road ploughed down to the tarmac)
+  const snowy = !!SEASON.surface;
+  for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) { const x = ox + (i - 1) * cell, z = oz + (j - 1) * cell; h[j * W + i] = heightMesh(x, z) + (snowy ? surface(x, z).snow || 0 : 0); }
   let n = 0;
   const vert = (i, j, drop) => {
     const y = h[(j + 1) * W + i + 1];
@@ -201,13 +208,13 @@ function bake(cx, cz, near, lite) {
       if (hr < 0.0035) { det.push(px, y, pz, 4, rot, 0.8 + hs * 0.5); stumps.push(px, pz); continue; }
       const td = trackDist(wx, wz), ft = forestType(wx, wz);
       // mushrooms come up in clusters, a few metres off the track where people would find them
-      if (td > 2.6 && td < 10 && hr < 0.1 && noise(wx * 0.15 + 5, wz * 0.15 - 2) > 0.1) {
+      if (!SEASON.noMushrooms && td > 2.6 && td < 10 && hr < 0.1 && noise(wx * 0.15 + 5, wz * 0.15 - 2) > 0.1) {
         const fly = ft === FOREST.BROAD ? 0.15 : 0.4;
         bare.add(Math.floor(i / 1.6) * 1000 + Math.floor(j / 1.6));
         for (let k = 0, n = 1 + (hs * 3 | 0); k < n; k++) det.push(px + (hash2(k, i) - 0.5) * 0.7, y, pz + (hash2(j, k) - 0.5) * 0.7, hs < fly ? 1 : 0, rot + k, 1.25 + hash2(k + 5, j) * 0.8);
         continue;
       }
-      if (ft === FOREST.SPRUCE && td < 16 && hr < 0.1) for (let k = 0; k < 3; k++) det.push(px + (hash2(k, j) - 0.5) * 1.2, y, pz + (hash2(i, k) - 0.5) * 1.2, 2, rot + k * 2.1, 1.2 + hash2(k, i + j) * 0.5);
+      if (!SEASON.noCones && ft === FOREST.SPRUCE && td < 16 && hr < 0.1) for (let k = 0; k < 3; k++) det.push(px + (hash2(k, j) - 0.5) * 1.2, y, pz + (hash2(i, k) - 0.5) * 1.2, 2, rot + k * 2.1, 1.2 + hash2(k, i + j) * 0.5);
     }
     if (det.length) { msg.details = new Float32Array(det); list.push(msg.details.buffer); }
 
@@ -233,6 +240,13 @@ function bake(cx, cz, near, lite) {
           if (e.cell == null) continue;
           cell = e.cell; hgt = e.h; wid = e.w; raw = e.raw;
         }
+        else if (kinds[p] === KIND.MARSH || kinds[p] === KIND.REED) {
+          const wx = ox + gx, wz = oz + gz, u = noise(wx * 0.11 - 3, wz * 0.11 + 8) * 0.75 + 0.5 + (hash2(ii * 13 + pi, jj * 17 + pj) - 0.5) * 0.25;
+          // (a reed bed stands taller in its middle and ragged at the top, never one even hedge)
+          if (kinds[p] === KIND.REED) { const mace = u < 0.38; cell = mace ? 17 : 16; hgt = (mace ? 1.8 : 2.4) * (0.7 + 0.45 * hash2(ii * 7 + pj, jj * 3 + pi)); wid = mace ? 1.05 : 1.15; }
+          else { const e = BOG.find(f => u < f.to) || BOG[BOG.length - 1]; if (e.cell == null) continue; cell = e.cell; hgt = e.h; wid = e.w; }
+          raw = cell >= 16 ? 1 : 0;
+        }
         // wild flowers in the meadows and along the margins
         else if ((kinds[p] === KIND.MEADOW || kinds[p] === KIND.VERGE) && r < 0.09) { cell = 4; raw = 1; hgt *= 1.25; }
         else if ((kinds[p] === KIND.VERGE || kinds[p] === KIND.BANK) && r < 0.2) { cell = 7; raw = 0; hgt *= 1.3; }
@@ -243,6 +257,7 @@ function bake(cx, cz, near, lite) {
           // and the meadow itself stands in uneven patches, a few metres across
           else if (kinds[p] !== KIND.GREEN) hgt *= 0.75 + 0.5 * Math.min(1, Math.max(0, noise((ox + gx) * 0.18 + 3, (oz + gz) * 0.18) + 0.5));
         }
+        if (SEASON.noTuft?.has(cell)) continue;
         // iA = xyz + raw-colour flag, iB = rotation seed, height, width, atlas cell
         a.push(gx, sampleH(h, W, gx, gz, CHUNK / gridN), gz, raw ? 99 : 0, r * 40, hgt * (0.82 + r * 0.45), wid * (0.8 + r * 0.5), cell);
       }
@@ -268,6 +283,80 @@ function bake(cx, cz, near, lite) {
     }
     msg.patches = patches;
   }
+  // Winter edition (pits.js): every track keeps the two ruts the traffic wore into its snow, real grooves,
+  // and every asphalt road the banks its plough threw up on both sides. Near chunks only.
+  if (near && SEASON.surface) {
+    const ruts = [], roads = [];
+    for (const w of waysIn(ox, oz, ox + CHUNK, oz + CHUNK)) {
+      const p = w.pts, n = p.length / 2, at = k => { const i = Math.max(0, Math.min(n - 1, k)); return i * 2; }, s = [];
+      for (let k = 0; k < n; k++) {
+        const a = at(k - 1), b = at(k + 1), tx = p[b] - p[a], tz = p[b + 1] - p[a + 1], tl = Math.hypot(tx, tz) || 1;
+        s.push({ x: p[k * 2], z: p[k * 2 + 1], nx: tz / tl, nz: -tx / tl });
+      }
+      (w.road ? roads : ruts).push(s);
+    }
+    let np = 0;
+    for (const s of ruts) np += 2 * (s.length - 1);
+    if (np) {
+      const lid = new Float32Array(np * LID_V * 3), pos = new Float32Array(np * PIT_V * 3), nor = new Float32Array(np * PIT_V * 3), col = new Float32Array(np * PIT_V * 3);
+      // Worn down to the frozen earth by everyone before you: wide, deep, the floor churned soil and dirty snow in
+      // stretches of a few metres, the walls dirtied toward it. (A fresh groove of your own, fx.js, is clean white.)
+      // The walls are worn into slopes, packed grey at the top and smeared with soil toward the floor.
+      const WALL_LO = [0.06, 0.046, 0.036], WALL_HI = [0.27, 0.27, 0.3];
+      // (a piece that runs out of this chunk goes on in the next one: no wall across it there, only where the
+      // track itself ends)
+      const atEdge = c => c.x < ox + 1.2 || c.x > ox + CHUNK - 1.2 || c.z < oz + 1.2 || c.z > oz + CHUNK - 1.2;
+      let i = 0;
+      for (const s of ruts) for (const side of [-1, 1]) {
+        let prev = null;
+        for (let k = 0; k < s.length; k++) {
+          const c = s[k], x = c.x + c.nx * 0.95 * side, z = c.z + c.nz * 0.95 * side, sn = surface(x, z).snow || 0;
+          // (the floor's colour at each point, so it changes smoothly along the way, never in blocks)
+          const t = Math.min(1, Math.max(0, 0.3 + 0.75 * noise(x * 0.22 + side * 3.1, z * 0.22 - 1.7) + 0.2 * noise(x * 0.9, z * 0.9)));
+          const cur = { x, y: height(x, z) + sn, z, nx: c.nx, nz: c.nz, d: sn * 0.94, fc: RUT_EARTH.map((e, m) => e + (RUT_DIRT[m] - e) * t) };
+          if (prev) {
+            const [q, f] = grooveCorners(prev, cur, 0.36, 0.66);
+            writePit(lid, i * LID_V, pos, nor, col, i * PIT_V, q, f, k === 1 && !atEdge(s[0]), k === s.length - 1 && !atEdge(s[k]), [prev.fc, prev.fc, cur.fc, cur.fc], 0.04, WALL_LO, WALL_HI, 0.4); i++;   // (a track is smooth: a thinner lip)
+          }
+          prev = cur;
+        }
+      }
+      msg.ruts = { lid, pos, nor, col }; list.push(lid.buffer, pos.buffer, nor.buffer, col.buffer);
+    }
+    let nv = 0, ni = 0;
+    for (const s of roads) { nv += 2 * s.length * BANK.length; ni += 2 * (s.length - 1) * (BANK.length - 1) * 6; }
+    if (nv) {
+      const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), col = new Float32Array(nv * 3), idx = new Uint32Array(ni), J = BANK.length;
+      let v = 0, t = 0;
+      for (const s of roads) for (const side of [-1, 1]) {
+        const base = v;
+        for (let k = 0; k < s.length; k++) {
+          const c = s[k], ox2 = c.nx * side, oz2 = c.nz * side;
+          for (let j = 0; j < J; j++) {
+            const off = BANK[j], x = c.x + ox2 * off, z = c.z + oz2 * off;
+            // the height the wheels stand on (world.js bankAt, the same function); the last point lies on the
+            // field's snow, a hair under it so the two meet without a seam. Where there's no bank (a junction:
+            // the other road's tarmac, a village) the ribbon sinks out of sight under the ground.
+            const b = bankAt(x, z), g = height(x, z);
+            const y = b > 0.004 ? g + b + 0.012 : off > 6 ? g + (surface(x, z).snow || 0) - 0.02 : g - 0.08;
+            pos[v * 3] = x; pos[v * 3 + 1] = y; pos[v * 3 + 2] = z;
+            // white snow, except the road-facing face low down: slush and grit the blade pushed off the tarmac
+            const face = 1 - Math.min(1, Math.max(0, (off - 4.95) / 0.35)), lowK = Math.min(1, Math.max(0, b / 0.3));
+            const dirty = face * (1 - lowK * lowK), mid = face - dirty;
+            const sp = 0.97 + 0.06 * noise(x * 1.7, z * 1.7);   // (a faint grain, so it isn't one flat colour)
+            for (let m = 0; m < 3; m++) col[v * 3 + m] = (SNOW[m] * (1 - dirty - mid) + SLUSH[m] * dirty + SLUSH_HI[m] * mid) * sp;
+            v++;
+          }
+        }
+        for (let k = 0; k + 1 < s.length; k++) for (let j = 0; j + 1 < J; j++) {
+          const a = base + k * J + j, b = a + J;
+          // (wound to face up on both sides of the road, or the material lights the back of one of them)
+          idx.set(side > 0 ? [a, b, a + 1, a + 1, b, b + 1] : [a, a + 1, b, a + 1, b + 1, b], t); t += 6;
+        }
+      }
+      msg.banks = { pos, nor, col, idx }; list.push(pos.buffer, nor.buffer, col.buffer, idx.buffer);
+    }
+  }
   return { msg, list };
 }
 function sampleH(h, W, x, z, c) {
@@ -276,7 +365,11 @@ function sampleH(h, W, x, z, c) {
   return (v(i, j) * (1 - a) + v(i + 1, j) * a) * (1 - b) + (v(i, j + 1) * (1 - a) + v(i + 1, j + 1) * a) * b;
 }
 
-self.onmessage = e => {
+// The winter edition (js/winter.js) is a file of its own that may or may not be there: if it is, it
+// lays its snow over world.js before the first chunk is baked; if not, nothing changes.
+const season = import('./winter.js').catch(() => null);
+self.onmessage = async e => {
+  await season;
   const { id, cx, cz, near, lite } = e.data;
   const { msg, list } = bake(cx, cz, near, lite);
   self.postMessage({ id, cx, cz, ...msg }, list);

@@ -2,8 +2,8 @@
 // main thread (physics) and in the workers (chunk baking), and both must agree exactly.
 
 export const CHUNK = 128;
-export const KIND = { WHEAT: 0, RAPE: 1, GREEN: 2, MEADOW: 3, PLOUGH: 4, STUBBLE: 5, FOREST: 6, PATH: 7, VERGE: 8, ROAD: 9, BANK: 10, BED: 11, FORD: 12, PANEL: 13, SCREE: 14 };
-export const OBJ = { BEECH: 0, SPRUCE: 1, BIRCH: 2, OAK: 3, BUSH: 4, ROCK: 5, BALE: 6, BARN: 7, STAND: 8, POLE: 9, POST: 10, HOUSE: 11, CHURCH: 12, RAIL: 13, LOG: 14, CRAG: 15, PINE: 16 };
+export const KIND = { WHEAT: 0, RAPE: 1, GREEN: 2, MEADOW: 3, PLOUGH: 4, STUBBLE: 5, FOREST: 6, PATH: 7, VERGE: 8, ROAD: 9, BANK: 10, BED: 11, FORD: 12, PANEL: 13, SCREE: 14, MARSH: 15, REED: 16 };
+export const OBJ = { BEECH: 0, SPRUCE: 1, BIRCH: 2, OAK: 3, BUSH: 4, ROCK: 5, BALE: 6, BARN: 7, STAND: 8, POLE: 9, POST: 10, HOUSE: 11, CHURCH: 12, RAIL: 13, LOG: 14, CRAG: 15, PINE: 16, SNAG: 17 };
 
 // ---- noise ------------------------------------------------------------------------------
 const P = new Uint8Array(512);
@@ -105,6 +105,9 @@ function locate(x, z) {
     L.mainD = mix(g0, 1e4, k); L.mainS = mix(gs, gs < 0 ? -1e4 : 1e4, k); L.mainCross = mix(gc, 1e4, k);
   }
   if (L.mainD <= L.pathD) { L.pathD = L.mainD; L.onU = byU; L.along = L.mainAlong; L.style = 3; }
+  // the marshes (no village stands in one)
+  L.ms = marshMask(x, z); L.mlvl = MS.lvl;
+  if (L.ms > 0) L.ms *= 1 - sstep(0.05, 0.4, villageAmt());
   return L;
 }
 
@@ -255,7 +258,8 @@ function scanCreek(p, q) {
   const sl = (creekP(k, q + 3) - creekP(k, q - 3)) / 6, l = Math.sqrt(1 + sl * sl), young = Math.max(0, 1 - s / t.len);
   if (Math.abs(dp) / l > C_REACH) return;
   // (no creeks up the mountains yet: their beds don't know the serpentine's cuttings)
-  C.fade = sstep(0, 46, t.len - s) * sstep(-14, -3, s) * (1 - L.mf);
+  // (nor in a bog: a creek running into one just soaks away into it)
+  C.fade = sstep(0, 46, t.len - s) * sstep(-14, -3, s) * (1 - L.mf) * (1 - sstep(0.08, 0.4, L.ms));
   if (C.fade <= 0.001) return;
   C.on = true;
   C.d = Math.abs(dp) / l; C.w = t.big * (0.9 + 2.5 * Math.pow(young, 0.8)) * C.fade; C.lvl = t.lev[i] + drop * a; C.depth = (0.24 + 0.36 * young) * C.fade;
@@ -314,6 +318,7 @@ function scanDitch() {
   let e = sstep(0, 46, pos) * sstep(0, 46, D_LEN - pos) * sstep(9, 17, other) * (1 - sstep(1.2, 2.2, cut)) * (main ? sstep(8, 16, L.farmD) : sstep(8, 16, L.mainD));
   if (R.on) e *= sstep(R.w + 3, R.w + 16, R.d);
   if (C.on) e *= sstep(C.w + 1, C.w + 10, C.d);
+  e *= 1 - sstep(0.08, 0.35, L.ms);
   if (e < 0.3) return;
   D.on = true; D.main = main; D.d = d; D.w = (1.05 + (h * 37 % 1) * 0.7) * e; D.lvl = lvl; D.depth = 0.26 + 0.14 * e; D.fade = sstep(0.3, 0.7, e);
   const sg = t.dn ? 1 : -1, tx = byU ? -SA : CA, tz = byU ? CA : SA, fall = slopeOf(t.lev, i, a) / D_STEP;
@@ -321,14 +326,15 @@ function scanDitch() {
 }
 function scan(x, z) {
   const p = RC * x + RS * z, q = -RS * x + RC * z;
-  scanRiver(R, p, q, x, z); scanCreek(p, q); scanDitch();
+  scanRiver(R, p, q, x, z); scanCreek(p, q); scanDitch(); scanMarsh(x, z);
 }
 // the stream whose water is closest to this point, after a scan
 function nearest() {
   let s = null, b = 1e9;
   if (R.on && R.d - R.w < b) { s = R; b = R.d - R.w; }
   if (C.on && C.d - C.w < b && !(s && b < 0)) { s = C; b = C.d - C.w; }
-  if (D.on && D.d - D.w < b && !(s && b < 0)) s = D;
+  if (D.on && D.d - D.w < b && !(s && b < 0)) { s = D; b = D.d - D.w; }
+  if (PL.on && PL.d - PL.w < b && !(s && b < 0)) s = PL;
   return s;
 }
 // inside the channel: a bowl of a bed with gravel bars, rising into the land g around it
@@ -378,6 +384,10 @@ export function heightMesh(x, z) { locate(x, z); return wetHeight(x, z, dryHeigh
 // for something at height y: under a bridge the ground is the river bed
 export function ground(x, z, y) {
   const h = height(x, z);
+  // the plough's bank along the asphalt (winter): packed slush and snow, it holds a wheel and a boot
+  if (SEASON.plough) { const b = bankHere(); if (b > 0.02) return h + b * 0.92; }
+  // a frozen season (js/winter.js): still water (bog pools, ditches) carries you on its ice
+  if (SEASON.frozen) { const s = nearest(); if (s && (s.kind === 4 || s.kind === 3) && s.d < s.w && s.lvl > h && !(y < s.lvl - 0.6)) return s.lvl; }
   return decked && y < h - 0.8 ? bedH : h;
 }
 const W = { on: false, lvl: 0, edge: 0, d: 0, kind: 0, fx: 0, fz: 0, sp: 0, foam: 0 };
@@ -388,7 +398,7 @@ export function waterAt(x, z) {
   W.on = !!s && s.d - s.w < REACH;
   if (!W.on) { W.edge = 1e4; W.kind = 0; W.foam = 0; return W; }
   W.lvl = s.lvl; W.edge = s.d - s.w; W.d = s.d; W.kind = s.kind; W.fx = s.fx; W.fz = s.fz; W.sp = s.sp;
-  W.foam = Math.max(s.foam, fordAt() * (s.d < s.w + 1 ? 0.14 : 0));
+  W.foam = s.kind === 4 ? 0 : Math.max(s.foam, fordAt() * (s.d < s.w + 1 ? 0.14 : 0));
   return W;
 }
 
@@ -407,6 +417,7 @@ function dryHeight(x, z) {
   // terrace step on some field borders
   const ed = Math.min(L.du, L.dv);
   if (va === 0 && ed < 9 && pd > 9 && hash2(L.li, L.lj + 7) < 0.3) h += 0.8 * (1 - sstep(0, 9, ed)) * (1 - L.mf);
+  if (L.ms > 0) h = marshHeight(x, z, h);
   return h;
 }
 
@@ -508,6 +519,108 @@ function pineBelt(x, z, over) {
 }
 // for the far range: how dark with dwarf pine the land is here
 export function pineAt(x, z) { locate(x, z); kindHere(KIND.MEADOW, x, z); return tlOver > -1e8 ? pineBelt(x, z, tlOver) : 0; }
+
+// ---- marshes -------------------------------------------------------------------------------
+// Rašeliniště: a few hundred metres of peat bog in a hollow of the land, scattered over the country
+// (one cell of MG in about three has one) and always one close to the start. Flat and wet: tussocks
+// and hummocks of sedge a hand or two above the water, dark pools between them with reeds round the
+// edges, the odd dead birch still standing. The ground is soft everywhere, deepest by the pools; the
+// asphalt crosses on a low causeway and the farm tracks on a bank of their own, both muddy. Nowhere
+// near a river (its flood plain has its own level) and never up the range.
+const MG = 1400, MAR = new Map();
+// the cell the start lies in always gets one, a few hundred metres off (see marshOf)
+const HOME_I = -1, HOME_J = -1;
+function marshOf(ci, cj) {
+  const key = (ci + 5000) * 10007 + (cj + 5000);
+  let M = MAR.get(key);
+  if (M !== undefined) return M;
+  M = null;
+  const home = ci === HOME_I && cj === HOME_J;
+  if (home || hash2(ci * 7 + 101, cj * 13 - 37) < 0.36) {
+    const h1 = hash2(ci + 5, cj * 3 + 1), h2 = hash2(ci * 3 - 2, cj + 11), h3 = hash2(ci - 9, cj - 4), h4 = hash2(ci * 5 + 3, cj * 7 - 1);
+    const cx = home ? -650 : (ci + 0.3 + 0.4 * h1) * MG, cz = home ? -50 : (cj + 0.3 + 0.4 * h2) * MG;
+    const a = 240 + 150 * h3, b = 160 + 110 * h4, ang = hash2(ci + 17, cj - 23) * Math.PI;
+    // the water stands at the lowest of the ground it lies on, so the bog sits down in its hollow
+    let lvl = hLow(cx, cz);
+    for (let k = 0; k < 8; k++) { const t = k * 0.785 + ang; lvl = Math.min(lvl, hLow(cx + Math.cos(t) * a * 0.55, cz + Math.sin(t) * b * 0.55)); }
+    M = { cx, cz, a, b, ca: Math.cos(ang), sa: Math.sin(ang), lvl: lvl - 0.25 };
+  }
+  MAR.set(key, M);
+  return M;
+}
+// how far from the nearest river's middle (in its own frame), for keeping the bogs out of the valleys
+function riverGap(x, z) {
+  const p = RC * x + RS * z, q = -RS * x + RC * z, k = Math.round((q - R_OFF) / R_GAP);
+  let d = 1e9;
+  for (let i = k - 1; i <= k + 1; i++) d = Math.min(d, Math.abs(q - riverC(i, p)));
+  return d;
+}
+// 0 outside, 1 in the bog proper. Also leaves its water level in MS.lvl.
+const MS = { x: NaN, z: NaN, m: 0, lvl: 0 };
+function marshMask(x, z) {
+  if (x === MS.x && z === MS.z) return MS.m;
+  MS.x = x; MS.z = z;
+  const ci = Math.floor(x / MG), cj = Math.floor(z / MG);
+  let best = 0;
+  for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) {
+    const M = marshOf(i, j);
+    if (!M) continue;
+    const dx = x - M.cx, dz = z - M.cz, R = M.a * 1.4;
+    if (dx * dx + dz * dz > R * R) continue;
+    const p = dx * M.ca + dz * M.sa, q = -dx * M.sa + dz * M.ca;
+    // a ragged edge: bays and tongues of bog running out into the fields
+    const e = Math.sqrt((p / M.a) ** 2 + (q / M.b) ** 2) + fbm(x * 0.0052 + 3.1, z * 0.0052 - 8.4, 2) * 0.3;
+    const v = 1 - sstep(0.45, 1, e);
+    if (v > best) { best = v; MS.lvl = M.lvl; }
+  }
+  if (best > 0) best *= (1 - sstep(0.01, 0.12, mountainMask(x, z))) * sstep(150, 360, riverGap(x, z));
+  return (MS.m = best);
+}
+// how wet the bog is here, after a locate: above 0 open water (the pools), below it the hummocks.
+// Never on the causeway or a track's bank, nor out at the bog's edge.
+function marshPool(x, z) {
+  const k = sstep(0.25, 0.7, L.ms), keep = sstep(9, 22, L.mainD) * sstep(3.4, 8.5, L.pathD);
+  const pn = fbm(x * 0.017 + 41, z * 0.017 - 13, 3) + noise(x * 0.071 - 5, z * 0.071 + 2) * 0.12;
+  return pn - 0.08 - 0.5 * (1 - k) - 0.6 * (1 - keep);
+}
+// the bog's ground: tussocks over the water, pools down in it, the causeway and the track banks above it
+function marshHeight(x, z, h) {
+  const k = sstep(0.05, 0.6, L.ms), lv = L.mlvl;
+  const road = 1 - sstep(6, 16, L.mainD), track = 1 - sstep(2.6, 6.5, L.pathD);
+  // hummocks a few metres across, and on them the sedge tussocks
+  const hum = sstep(-0.25, 0.35, fbm(x * 0.06 + 3, z * 0.06 - 8, 2)) * 0.26 + Math.max(0, noise(x * 0.19 + 1, z * 0.19 - 4)) * 0.14;
+  let g = lv + 0.2 + hum;
+  const q = marshPool(x, z);
+  if (q > -0.08) g = mix(g, lv - 0.22 - 0.6 * sstep(0, 0.32, q), sstep(-0.08, 0.1, q));
+  g = mix(g, Math.max(g, lv + 0.42), track);
+  g = mix(g, lv + 0.7, road);
+  return mix(h, g, k);
+}
+// the pools as one more water record for waterAt and the rest (kind 4: still water, no flow)
+const PL = { on: false, kind: 4, d: 0, w: 30, lvl: 0, depth: 0.5, fx: 0, fz: 0, sp: 0, foam: 0, fade: 1, main: false };
+function scanMarsh(x, z) {
+  PL.on = false;
+  if (!(L.ms > 0.05)) return;
+  const q = marshPool(x, z);
+  if (q < -0.4) return;
+  // the bank is where the ground comes up through the water, a little inside q = 0
+  PL.on = true; PL.lvl = L.mlvl; PL.d = Math.max(0, PL.w + (0.03 - q) * 28);
+}
+// for the game: the middle of the nearest bog (a point in it, not in a pool) or null
+export function marshNear(x, z) {
+  const ci = Math.floor(x / MG), cj = Math.floor(z / MG);
+  let best = null, bd = 1e18;
+  for (let i = ci - 2; i <= ci + 2; i++) for (let j = cj - 2; j <= cj + 2; j++) {
+    const M = marshOf(i, j);
+    if (!M) continue;
+    locate(M.cx, M.cz);
+    if (L.ms < 0.5) continue;
+    const d = (M.cx - x) ** 2 + (M.cz - z) ** 2;
+    if (d < bd) { bd = d; best = M; }
+  }
+  return best && { x: best.cx, z: best.cz, a: best.a };
+}
+export function marshAt(x, z) { locate(x, z); return L.ms; }
 
 // ---- the serpentine ------------------------------------------------------------------------
 // Laid out once (here and in every worker, the same way): a walker starts where an asphalt road
@@ -873,6 +986,28 @@ export function surface(x, z, baked = false, up) {
     const stone = sstep(0.18, 0.4, fbm(x * 0.05 + 3, z * 0.05, 2) + fine * 0.15) * alp;
     blend(136 + fine * 22, 132 + fine * 20, 124 + fine * 18, stone * 0.85);
   }
+  // the bog: sedge on the hummocks with last year's straw in it, sphagnum in cushions from green to rust
+  // red, and black wet peat down toward the pools. Soft everywhere, deepest by the water.
+  let bog = 0;
+  if (L.ms > 0.04) {
+    bog = sstep(0.12, 0.5, L.ms + wob * 0.06);
+    if (bog > 0) {
+      const q = marshPool(x, z), wet = sstep(-0.3, 0.02, q), rim = sstep(-0.09, 0.02, q);
+      const straw = sstep(-0.15, 0.35, big + fine * 0.25);
+      let r = mix(76, 132, straw) + fine * 12, g = mix(92, 118, straw) + fine * 10, b = mix(40, 62, straw) + fine * 7;
+      const moss = sstep(-0.05, 0.3, fbm(x * 0.09 - 7, z * 0.09 + 2, 2) + fine * 0.2) * 0.7, rust = sstep(-0.1, 0.4, noise(x * 0.05 + 9, z * 0.05 - 1)) * 0.7;
+      r = mix(r, mix(82, 128, rust), moss); g = mix(g, mix(112, 84, rust), moss); b = mix(b, mix(42, 50, rust), moss);
+      // darker and wetter toward the water, and right at it a narrow rim of bare black peat
+      const peat = wet * 0.35 + rim * 0.6;
+      r = mix(r, 46 + fine * 10, peat); g = mix(g, 38 + fine * 8, peat); b = mix(b, 28 + fine * 6, peat);
+      blend(r, g, b, bog);
+      if (bog > 0.5) {
+        S.kind = KIND.MARSH; S.crop = rim > 0.8 ? 0 : 1; S.mu = 0.62; S.rough = 0.05; S.drag = 0.03;
+        S.mud = Math.min(0.85, (0.16 + 0.66 * wet) * sstep(0.5, 0.8, bog));
+        S.mudV = rim * 0.8; S.pud = 0; S.rut = 0;
+      }
+    }
+  }
   // scree: loose grey stone, lighter than the weathered faces it fell from, nothing growing in it
   if (L.mf > 0) {
     const sc = screeAt(x, z, up ?? slopeUp(x, z));
@@ -886,7 +1021,7 @@ export function surface(x, z, baked = false, up) {
   }
   // grass margin along every field edge
   if (k !== KIND.FOREST && L.mf < 1) {
-    const em = (1 - sstep(1.8, 3.4, edge + wob * 1.1)) * (1 - L.mf);
+    const em = (1 - sstep(1.8, 3.4, edge + wob * 1.1)) * (1 - L.mf) * (1 - bog);
     if (em > 0) {
       blend(108 + big * 40, 142 + big * 28, 62, em);
       if (em > 0.5) { S.kind = KIND.VERGE; S.crop = 1; S.mu = 0.76; S.rough = 0.06; S.drag = 0.008; }
@@ -915,8 +1050,9 @@ export function surface(x, z, baked = false, up) {
       if (m > 0.55) { S.kind = KIND.PATH; S.panel = L.style === 2; S.crop = 0; S.mu = L.style === 2 ? 1.0 : 0.88; S.rough = L.style === 2 ? 0.004 : 0.012; S.drag = 0; }
       // mud: stretches of a forest track, tens of metres long, where the ground never dries. Darkest and
       // deepest in the ruts; the middle (the grass mane) stays firmer, so a careful line can skirt it
-      if (k === KIND.FOREST && L.style !== 2) {
-        const pool = sstep(-0.02, 0.15, fbm(x * 0.034 + 5, z * 0.034 - 8, 2) + 0.12 * wob);
+      // (through a bog a track is mud nearly all the way)
+      if ((k === KIND.FOREST || bog > 0.3) && L.style !== 2) {
+        const pool = Math.max(sstep(-0.02, 0.15, fbm(x * 0.034 + 5, z * 0.034 - 8, 2) + 0.12 * wob), sstep(0.3, 0.7, bog) * sstep(-0.3, 0, fbm(x * 0.03 - 2, z * 0.03 + 6, 2)));
         const mud = pool * sstep(0.1, 0.85, m) * (1 - 0.55 * (1 - sstep(0.18, 0.7, pd + wob * 0.2)));
         if (mud > 0.02) {
           // the colour is only the base: the ground shader makes it wet, lumpy and rutted (uMud)
@@ -966,11 +1102,47 @@ export function surface(x, z, baked = false, up) {
   const st = nearest();
   if (st && (md > 5.9 || (baked && st.kind === 1 && st.d - st.w < 7))) {
     if (md <= 5.9) { S.kind = KIND.VERGE; blend(104, 128, 62, 1); }
-    wetSurface(st, st.d - st.w + wob * 0.7 + fine * 0.3, fine, big);
+    if (st.kind === 4) marshWet(st.d - st.w + wob * 0.5 + fine * 0.25, fine, big, x, z);
+    else wetSurface(st, st.d - st.w + wob * 0.7 + fine * 0.3, fine, big);
     // nothing grows up through a bridge deck
     if (md <= 6.3) S.crop = 0;
   }
+  // a season laid over everything (js/winter.js, when it's there): it gets the finished sample and where it lies
+  if (SEASON.surface) { SI.bank = SEASON.plough && md > 4.4 && md < 7.1 ? (height(x, z), bankHere()) : 0; SI.md = md; SI.pd = pd; SI.up = up; SI.edge = st ? st.d - st.w : 1e4; SI.water = st ? st.kind : 0; SI.ms = L.ms; SI.va = va; SI.baked = baked; SI.cell = k; SEASON.surface(S, x, z, SI); }
   return S;
+}
+// Seasons: an optional file (js/winter.js) imports this module and fills these in. Without it they stay
+// empty and the game is the summer one. Both the main thread and the bake workers load it, so the
+// ground, the physics and the picture all agree.
+// The top of the snow where it lies (js/winter.js: the terrain mesh is raised by its depth), else the ground.
+// The physics stays on the real ground under it: the tyres sink through the layer.
+export function snowTop(x, z) { const h = height(x, z); return SEASON.surface ? h + (surface(x, z).snow || 0) : h; }
+// The plough's bank along the asphalt (js/winter.js SEASON.plough(md, along): its height over the ground, by the
+// distance from the road's middle). One function for the picture (worker.js draws it), the wheels and the boots
+// (ground()) and the snow lying under it (surface(), I.bank), so they all agree. None in a village, on the
+// mountain road, on a bridge. Needs L located and decked set: call height(x, z) first.
+function bankHere() {
+  const md = L.mainD;
+  if (!SEASON.plough || md < 4.4 || md > 7.1 || L.serp || decked || villageAmt() > 0.3) return 0;
+  return SEASON.plough(md, L.mainAlong);
+}
+export function bankAt(x, z) { height(x, z); return bankHere(); }
+export const SEASON = { plough: null, surface: null, name: '', noTuft: null, noMushrooms: false, leafAtlas: null, leafSnow: false, frozen: false, cropAtlas: null };
+const SI = { bank: 0, md: 0, pd: 0, up: 1, edge: 1e4, water: 0, ms: 0, va: 0, baked: false, cell: 0 };   // (cell: what the land round it is)
+// a bog pool: round some of them a belt of reed and reedmace standing out into the water up to knee deep,
+// elsewhere the sedge runs right down to the edge; under the water soft black peat
+function marshWet(edge, fine, big, x, z) {
+  if (S.kind === KIND.PATH || S.kind === KIND.ROAD) return;
+  const belt = sstep(-0.25, 0.2, noise(x * 0.045 + 3, z * 0.045 - 7) + fine * 0.12);
+  if (belt > 0.05 && edge < 1.5 && edge > -1 - 7 * belt) {
+    blend(70 + big * 20 + fine * 10, 66 + big * 16 + fine * 8, 40 + big * 8, 0.8);
+    S.kind = KIND.REED; S.crop = 1; S.mu = 0.5; S.rough = 0.05; S.drag = 0.05; S.mud = 0.8; S.mudV = 0;
+    return;
+  }
+  if (edge < 0.2) {
+    put(40 + fine * 12 + big * 8, 34 + fine * 10 + big * 6, 26 + fine * 7);
+    S.kind = KIND.BED; S.crop = 0; S.mu = 0.45; S.rough = 0.03; S.drag = 0.03; S.mud = 0.85; S.mudV = 0;
+  }
 }
 // banks of tussock grass, a wet edge of mud and stones, then the bed under the water
 function wetSurface(st, edge, fine, big) {
@@ -1014,6 +1186,19 @@ export function objects(cx, cz, margin = 0) {
     locate(x, z);
     scan(x, z);
     const st = nearest(), wet = st ? st.d - st.w : 1e4, clear = L.pathD > 6 && L.mainD > 8;
+    // the bog: dead birches standing grey in it (some out in the pools), stunted birches and willow scrub on
+    // the hummocks, thicker toward the edge where it turns into birch carr, a trunk lying here and there
+    if (L.ms > 0.22 && (!st || st.kind === 4)) {
+      if (L.pathD < 5.5 || L.mainD < 10) continue;
+      const rot = hr * 6.283, carr = 1 - sstep(0.3, 0.65, L.ms);
+      if (wet < -0.5) { if (h < 0.008) add(OBJ.SNAG, x, z, 0.6 + hr * 0.5, rot); continue; }
+      if (wet < 1.5) continue;
+      if (h < 0.024) { add(OBJ.SNAG, x, z, 0.7 + hr * 0.6, rot); continue; }
+      if (h < 0.05 + 0.3 * carr) { add(OBJ.BIRCH, x, z, (0.42 + hr * 0.35) * (1 + 0.6 * carr), rot); continue; }
+      if (h < 0.1 + 0.12 * carr) { add(OBJ.BUSH, x, z, 0.6 + hr * 0.6, rot); continue; }
+      if (h < 0.106 + 0.12 * carr && L.pathD > 9) { add(OBJ.LOG, x, z, 0.7 + hr * 0.4, rot); continue; }
+      continue;
+    }
     // boulders stand in the streams and along them, willows and scrub line the banks
     if (wet < 1.2) {
       if (clear && st.kind !== 3 && h < (st.kind === 2 ? 0.2 : 0.035)) add(OBJ.ROCK, x, z, 0.5 + hr * 0.75, hr * 6.283);
@@ -1247,3 +1432,37 @@ export function cellAt(x, z) { locate(x, z); return { i: L.i, j: L.j }; }
 
 // Sun direction is constant through the time-of-day presets so baked shade stays valid.
 export const SUN_AZ = 2.42;
+
+// The centre lines of the asphalt roads and the farm tracks that cross a square, sampled every `step` metres,
+// only where that kind of way really is (a track of any kind, under the snow; a road: asphalt, not in a
+// village). For the winter edition: the old ruts in every track and the plough's banks along the roads.
+// [{ road, pts: [x, z, x, z, ...] }], each piece one unbroken stretch.
+export function waysIn(x0, z0, x1, z1, step = 0.6) {
+  const out = [];
+  let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+  for (const [x, z] of [[x0, z0], [x1, z0], [x0, z1], [x1, z1]]) {
+    const u = CA * x + SA * z, v = -SA * x + CA * z;
+    u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v);
+  }
+  // (the warp moves a line up to ~70 m off its straight place)
+  u0 -= 80; u1 += 80; v0 -= 80; v1 += 80;
+  const m = step * 1.5;
+  const trace = (road, at, a0, a1) => {
+    let cur = null;
+    const end = () => { if (cur && cur.pts.length >= 6) out.push(cur); cur = null; };
+    for (let a = a0; a <= a1; a += step) {
+      const p = at(a);
+      if (p[0] < x0 - m || p[0] >= x1 + m || p[1] < z0 - m || p[1] >= z1 + m) { end(); continue; }
+      const s = surface(p[0], p[1]);
+      const ok = road ? s.kind === KIND.ROAD && L.mainD < 1 && villageAmt() < 0.3 && !L.serp
+        : s.kind === KIND.PATH && L.style !== 3 && L.pathD < 0.6 && L.mainD > 9;
+      if (ok) (cur ||= { road, pts: [] }).pts.push(p[0], p[1]); else end();
+    }
+    end();
+  };
+  for (let i = Math.floor(u0 / CW) - 1; i <= Math.ceil(u1 / CW) + 1; i++) if (pathU(i)) trace(false, a => onPath(0, i, 0, a), v0, v1);
+  for (let j = Math.floor(v0 / CH) - 1; j <= Math.ceil(v1 / CH) + 1; j++) if (pathV(j)) trace(false, a => onPath(1, j, 0, a), u0, u1);
+  for (let k = Math.floor((u0 / CW - 1) / MAIN_U) - 1; k <= Math.ceil((u1 / CW - 1) / MAIN_U) + 1; k++) trace(true, a => onRoad(0, k, 0, a), v0, v1);
+  for (let k = Math.floor((v0 / CH - 2) / MAIN_V) - 1; k <= Math.ceil((v1 / CH - 2) / MAIN_V) + 1; k++) trace(true, a => onRoad(1, k, 0, a), u0, u1);
+  return out;
+}

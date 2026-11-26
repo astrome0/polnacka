@@ -36,10 +36,10 @@ export function makeDetail() {
   return { detail: mk(rgba), normal: mk(nrm) };
 }
 
-// 4×4 atlas of plant tufts. The greys in the top two rows are tinted by the field colour underneath,
-// so tufts always match the ground they stand on; the forest rows keep their own colours.
+// 4×5 atlas of plant tufts. The greys in the top two rows are tinted by the field colour underneath,
+// so tufts always match the ground they stand on; the forest rows and the bog row keep their own colours.
 export function makeCropAtlas() {
-  const S = 256, [c, x] = canvas(S * 4, S * 4);
+  const S = 256, [c, x] = canvas(S * 4, S * 5);
   const cell = (i, j, fn) => { x.save(); x.beginPath(); x.rect(i * S, j * S, S, S); x.clip(); x.translate(i * S, j * S); fn(); x.restore(); };
   const blade = (bx, h, lean, w, col) => {
     x.strokeStyle = col; x.lineWidth = w; x.lineCap = 'round'; x.beginPath(); x.moveTo(bx, S);
@@ -185,6 +185,46 @@ export function makeCropAtlas() {
       const fx = R(14, S - 14), fy = R(S - 110, S - 40);
       x.fillStyle = '#f6f4ee'; for (let p = 0; p < 6; p++) { const a = p * 1.047; leaf(fx + Math.cos(a) * 4.5, fy + Math.sin(a) * 4.5, 4.4, 2.6, a, '#f6f4ee'); }
       x.fillStyle = '#e8c33a'; x.beginPath(); x.arc(fx, fy, 2, 0, 7); x.fill();
+    }
+  });
+
+  // row 4: the bog (cells 16-19), in their own colours
+  // reed: tall straight stems, long leaves hanging off them, the purple-brown plumes of last year on top
+  cell(0, 4, () => {
+    for (let i = 0; i < 30; i++) {
+      const bx = R(10, S - 10), h = R(190, 250), lean = R(-16, 16);
+      blade(bx, h, lean, R(2, 3), g(150, 185, 140, 165, 80, 100));
+      for (let k = 0; k < 4; k++) { const t = R(0.3, 0.85), lx = bx + lean * t, ly = S - h * t, sd = Math.random() < 0.5 ? -1 : 1;
+        x.strokeStyle = g(95, 130, 120, 150, 55, 75); x.lineWidth = R(3, 5); x.beginPath(); x.moveTo(lx, ly); x.quadraticCurveTo(lx + sd * 26, ly - 10, lx + sd * R(40, 60), ly + R(8, 30)); x.stroke(); }
+      if (i % 2 === 0) { x.fillStyle = g(104, 128, 86, 102, 70, 86); x.beginPath(); x.ellipse(bx + lean + R(2, 8), S - h + 18, 7, 22, R(0.1, 0.4), 0, 7); x.fill(); }
+    }
+  });
+  // reedmace: broad flat blades and the brown velvet cigars on their own stems
+  cell(1, 4, () => {
+    for (let i = 0; i < 26; i++) {
+      const bx = R(12, S - 12), h = R(150, 236), lean = R(-40, 40);
+      x.strokeStyle = g(85, 120, 120, 150, 55, 75); x.lineWidth = R(4.5, 7); x.lineCap = 'round'; x.beginPath(); x.moveTo(bx, S); x.quadraticCurveTo(bx + lean * 0.2, S - h * 0.6, bx + lean, S - h); x.stroke();
+    }
+    for (let i = 0; i < 9; i++) {
+      const bx = R(30, S - 30), h = R(200, 248);
+      blade(bx, h, R(-6, 6), 2.4, g(110, 135, 125, 145, 70, 85));
+      x.fillStyle = g(82, 100, 52, 64, 30, 40); x.beginPath(); x.ellipse(bx, S - h + 38, 7, 24, 0, 0, 7); x.fill();
+    }
+  });
+  // sedge: a dense tussock of fine blades, half of them last year's straw
+  cell(2, 4, () => {
+    for (let i = 0; i < 150; i++) {
+      const dead = Math.random() < 0.45, bx = S / 2 + R(-50, 50), lean = (bx - S / 2) * R(1.2, 2.4) + R(-30, 30);
+      blade(bx, R(80, 200), lean, R(1.2, 2.2), dead ? g(170, 205, 150, 180, 90, 115) : g(90, 125, 120, 150, 50, 70));
+    }
+  });
+  // cotton grass: thin stems in a low tuft of grass, each with a white cotton head
+  cell(3, 4, () => {
+    for (let i = 0; i < 70; i++) blade(R(20, S - 20), R(50, 120), R(-40, 40), R(1.2, 2), g(100, 135, 125, 150, 60, 75));
+    for (let i = 0; i < 12; i++) {
+      const bx = R(24, S - 24), h = R(140, 220), lean = R(-20, 20);
+      blade(bx, h, lean, 1.4, g(95, 120, 110, 130, 60, 75));
+      for (let k = 0; k < 10; k++) { x.fillStyle = `rgba(${R(232, 250) | 0},${R(230, 246) | 0},${R(218, 236) | 0},.95)`; x.beginPath(); x.arc(bx + lean + R(-6, 6), S - h + R(-8, 6), R(2.5, 4.5), 0, 7); x.fill(); }
     }
   });
   const t = new THREE.CanvasTexture(c);

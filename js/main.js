@@ -23,9 +23,13 @@ import { Race } from './race.js';
 import { ScenePass } from './post.js';
 import { Walker } from './walk.js';
 import { Rain } from './rain.js';
+import { setSnowCloudHere } from './snowmat.js';
 import { Drone } from './drone.js';
 import { Deck, DroneHud } from './deck.js';
-import { height, ground, surface, isForest, waterAt, serpentine, KIND, OBJ, CHUNK } from './world.js';
+import { height, ground, surface, snowTop, isForest, waterAt, serpentine, marshNear, marshAt, KIND, OBJ, CHUNK } from './world.js';
+// The winter edition: js/winter.js, uploaded for the holidays and deleted after. When it's there it changes
+// the land (world.js SEASON) here and in the bake workers, and gets the game to set up the rest (WINTER.main).
+const WINTER = await import('./winter.js').catch(() => null);
 
 const $ = id => document.getElementById(id);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -105,8 +109,9 @@ let env = sky.rebuildEnv();
 const flora = new Flora(renderer, scene);
 const terrain = new Terrain(scene, flora, Q);
 terrain.skyTex = sky.rt.texture;
-terrain.cloudHere = sky.cloudHere;
+terrain.cloudHere = sky.cloudHere; setSnowCloudHere(sky.cloudHere);
 const fx = new FX(scene);
+fx.sunDir = LIT.uSunDir.value;   // (the snow grooves, winter only, are shaded by the sun)
 rain.useDepth(fx.mat.uniforms); hail.useDepth(fx.mat.uniforms);
 fx.field = (x, y, z, o) => tornadoes.windAt(x, y, z, o);
 const debris = new Debris(scene);
@@ -177,6 +182,7 @@ const G = { mode: 'load', adapt: 1, carIdx: 0, car: null, veh: null, dmg: null, 
 // The weather of the region: the sky between the cells, and which cells it keeps round you (weather.js).
 // Rain itself is only where a cell drops it.
 const WEATHERS = [{ name: 'Jasno', rain: 0 }, { name: 'Mlha', rain: 0, fog: 1 }, { name: 'Mrholení', rain: 0.3 }, { name: 'Déšť', rain: 0.68 }, { name: 'Bouřka', rain: 1, storm: true }];
+WINTER?.weatherNames?.forEach((name, i) => { if (WEATHERS[i]) WEATHERS[i].name = name; });
 // what the weather tends to do from each hour on, as odds for the WEATHERS above:
 // mist in the morning, sun at midday, storms building in the afternoon and evening
 const WX_ODDS = [[0, [50, 20, 10, 20, 0]], [4, [35, 55, 10, 0, 0]], [8, [70, 5, 15, 10, 0]], [13, [55, 0, 10, 20, 15]], [17, [45, 0, 10, 20, 25]], [21, [50, 20, 10, 20, 0]]];
@@ -315,6 +321,7 @@ function breakSolid(s, n, rival) {
   terrain.fell(s);
   if (o.type === OBJ.POST) { audio.thud(0.25); fx.debris({ x: o.x, y: o.y, z: o.z }, 6); return; }
   if (o.type === OBJ.LOG) { audio.wood(); fx.debris({ x: o.x, y: o.y + 0.3, z: o.z }, 14); if (!rival) toast('Kmen šel stranou'); return; }
+  if (o.type === OBJ.SNAG) { audio.wood(); fx.debris({ x: o.x, y: o.y + 1.2, z: o.z }, 18); return; }
   audio.wood();
   fx.leaves({ x: o.x, y: o.y + 1, z: o.z }, 60, o.type === OBJ.SPRUCE ? [0.1, 0.22, 0.12] : [0.28, 0.42, 0.14]);
   const def = flora.types[o.type];
@@ -500,7 +507,8 @@ const tmpQuatUp = new THREE.Vector3(0, 1, 0), tmpV3 = new THREE.Vector3();
 
 // ---- per-frame feel: crops, dust, sound ---------------------------------------------------------
 let ttl = 0, statT = 0, sunT = 0, sunGoal = 1;
-const DUST = { [KIND.PATH]: [0.62, 0.56, 0.45], [KIND.PLOUGH]: [0.32, 0.24, 0.17], [KIND.WHEAT]: [0.7, 0.58, 0.32], [KIND.STUBBLE]: [0.72, 0.62, 0.42], [KIND.RAPE]: [0.5, 0.5, 0.2], [KIND.GREEN]: [0.38, 0.42, 0.22], [KIND.MEADOW]: [0.34, 0.38, 0.2], [KIND.VERGE]: [0.34, 0.38, 0.2], [KIND.FOREST]: [0.26, 0.2, 0.13], [KIND.SCREE]: [0.55, 0.54, 0.5] };
+const SNOW_DUST = [0.9, 0.92, 0.95];
+const DUST = { [KIND.PATH]: [0.62, 0.56, 0.45], [KIND.PLOUGH]: [0.32, 0.24, 0.17], [KIND.WHEAT]: [0.7, 0.58, 0.32], [KIND.STUBBLE]: [0.72, 0.62, 0.42], [KIND.RAPE]: [0.5, 0.5, 0.2], [KIND.GREEN]: [0.38, 0.42, 0.22], [KIND.MEADOW]: [0.34, 0.38, 0.2], [KIND.VERGE]: [0.34, 0.38, 0.2], [KIND.FOREST]: [0.26, 0.2, 0.13], [KIND.SCREE]: [0.55, 0.54, 0.5], [KIND.MARSH]: [0.2, 0.17, 0.11], [KIND.REED]: [0.2, 0.17, 0.11] };
 const CHAFF = { [KIND.WHEAT]: [0.85, 0.68, 0.3], [KIND.RAPE]: [0.9, 0.82, 0.15], [KIND.GREEN]: [0.24, 0.44, 0.12], [KIND.MEADOW]: [0.3, 0.44, 0.16], [KIND.VERGE]: [0.3, 0.44, 0.16], [KIND.STUBBLE]: [0.74, 0.62, 0.36], [KIND.FOREST]: [0.2, 0.3, 0.12] };
 const stampAcc = { t: 0 };
 function feelFrame(dt) {
@@ -528,7 +536,7 @@ function feelFrame(dt) {
     if (w.surf.crop > 0.5) cropAmt += 0.25;
     if (w.mud > 0.15) {
       // tyres leave their print in mud, a wheel's width, deeper when it spins
-      if (doStamp && (speed > 0.4 || slip > 0.8)) terrain.stamp(w.gx, w.gz, v.spec.wheel.w * 0.7, 150 + Math.min(105, slip * 30 + (w.dig || 0) * 80), false, true);
+      if (doStamp && (speed > 0.4 || slip > 0.8)) terrain.stamp(w.gx, w.gz, v.spec.wheel.w * 0.7, 205 + Math.min(50, slip * 15 + (w.dig || 0) * 40), false, true);
       // a spinning tyre flings wet clods back and up, a rolling one squelches a little out to the sides
       const fling = Math.min(1, Math.max(slip - 0.6, 0) / 3.5) + Math.min(0.35, speed / 30);
       if (Math.random() < dt * 55 * fling * w.mud) {
@@ -539,7 +547,8 @@ function feelFrame(dt) {
       c.dirt.value = Math.min(1, c.dirt.value + dt * w.mud * (0.02 + Math.min(0.06, slip * 0.012)));
       if (slip > 2.2 && w.front && Math.random() < dt * 1.5 * w.mud) G.dmg.mudOnGlass(2);
     }
-    const col = DUST[k] || DUST[KIND.PATH];
+    // (in winter the tyres throw up powder snow, whatever lies under it)
+    const col = WINTER && !w.surf.panel ? SNOW_DUST : DUST[k] || DUST[KIND.PATH];
     const moving = speed > 2 ? Math.min(1, speed / 16) : 0;
     const asphalt = k === KIND.ROAD || w.surf.panel;
     // a wet surface throws spray off the tyres
@@ -548,6 +557,7 @@ function feelFrame(dt) {
     if (asphalt) {
       // weathered concrete keeps a faint print of dust and rubber, asphalt doesn't
       if (w.surf.panel) fx.track(w, w.gx, w.gy, w.gz, v.spec.wheel.w / 2, 0.26); else w.print = null;
+      w.sprint = w.sraw = null;
       // no dust here: burning rubber when the tyre lets go, and a black mark left behind
       if (slip > 2.6) {
         if (Math.random() < dt * 34) fx.dust(w.gx, w.gy + 0.1, w.gz, sp.x, 0, sp.z, [0.72, 0.72, 0.74], 1.1);
@@ -558,8 +568,13 @@ function feelFrame(dt) {
       const inMud = w.mud > 0.15;
       if (!inMud && Math.random() < (dt * 40 * moving + slip * dt * 8) * (1 - 0.88 * G.wet)) fx.dust(w.gx, w.gy + 0.08, w.gz, sp.x, 0, sp.z, col, 1 + Math.min(1.2, slip * 0.1));
       // gravel doesn't tear up, it just takes the print of the tyre, deeper when it's spinning
-      if (k === KIND.PATH && !inMud) fx.track(w, w.gx, w.gy, w.gz, v.spec.wheel.w / 2, Math.min(0.6, 0.36 + slip * 0.045)); else w.print = null;
-      if (doStamp && speed > 0.8) addCrop(terrain.stamp(w.gx, w.gz, 0.5 + Math.min(0.3, slip * 0.04), 255));
+      // In snow (winter edition) every tyre cuts a clean groove that follows it exactly (fx.js snowTrack): the
+      // snow's own depth, the snow pushed up beside it. Then no gravel print: the gravel is under the snow.
+      if (WINTER && (w.surf.snow || 0) > 0.02) { fx.snowTrack(w, w.gx, snowTop(w.gx, w.gz), w.gz, v.spec.wheel.w * 0.62, w.surf.snow * 0.85); w.print = null; }
+      else { w.sprint = w.sraw = null; if (k === KIND.PATH && !inMud) fx.track(w, w.gx, w.gy, w.gz, v.spec.wheel.w / 2, Math.min(0.6, 0.36 + slip * 0.045)); else w.print = null; }
+      // snow takes the print of every tyre, tracks and all (the ground shader draws it as pressed snow)
+      // (in snow the print is the tyre's own width, a groove, not the broad swathe a crop is flattened in)
+      if (doStamp && speed > 0.8) addCrop(terrain.stamp(w.gx, w.gz, WINTER ? Math.max(0.3, v.spec.wheel.w * 0.75) : 0.5 + Math.min(0.3, slip * 0.04), 255));
     }
     const ch = CHAFF[k];
     if (ch && speed > 3 && Math.random() < dt * 80 * (k === KIND.WHEAT || k === KIND.RAPE ? 1 : 0.3)) fx.chaff(w.gx, w.gy, w.gz, sp.x, sp.z, ch);
@@ -569,10 +584,12 @@ function feelFrame(dt) {
     c.dirt.value = Math.min(1, c.dirt.value + dt * (k === KIND.PATH ? 0.0035 : 0.012) * Math.min(1.5, speed / 12));
   });
   waterFrame(dt, wading, speed);
-  // the bumper flattens whatever stands taller than it
+  // The bumper lays over whatever stands taller than it, the whole width of the car. It stamps softly (95, which
+  // stamp() turns into at most ~157 of 255):
+  // enough to flatten the crop, but the ground only tears or takes a groove under a tyre's full print (terrain.js).
   if (doStamp && speed > 1 && v.pos.y - height(v.pos.x, v.pos.z) < 2.2) {
     const hw = v.half.x * 0.86, fw = tmpV.set(0, 0, v.half.zF * 0.8).applyQuaternion(v.q), rt = tmpV2.set(1, 0, 0).applyQuaternion(v.q);
-    for (let i = -2; i <= 2; i++) addCrop(terrain.stamp(v.pos.x + fw.x + rt.x * hw * i / 2, v.pos.z + fw.z + rt.z * hw * i / 2, 0.75, 190));
+    for (let i = -2; i <= 2; i++) addCrop(terrain.stamp(v.pos.x + fw.x + rt.x * hw * i / 2, v.pos.z + fw.z + rt.z * hw * i / 2, 0.75, 95));
   }
   // bushes shred; dwarf pine is a mat of tough springy stems, it holds a car back far harder
   if (speed > 3) for (const b of terrain.bushesNear(v.pos.x, v.pos.z, 3.2)) {
@@ -663,11 +680,20 @@ function waterFrame(dt, wading, speed) {
   if (wading > 0.03 && speed > 7 && dropT <= 0) { dropT = 0.14; G.dmg.dropsOnGlass(5); }
   terrain.wake.value.set(v.pos.x, v.pos.z, v.half.z, wet > 0.03 ? Math.min(0.9, 0.2 + speed * 0.05) : 0);
   brookT -= dt;
-  if (brookT <= 0) { brookT = 0.25; const f = focus(), w = waterAt(f.x, f.z); brook = w.on ? clamp(1 - w.edge / 10, 0, 1) * (w.kind === 1 ? 0.6 : 1) * (0.5 + w.foam) : 0; }
+  if (brookT <= 0) { brookT = 0.25; const f = focus(), w = waterAt(f.x, f.z); brook = w.on && w.kind !== 4 ? clamp(1 - w.edge / 10, 0, 1) * (w.kind === 1 ? 0.6 : 1) * (0.5 + w.foam) : 0; }
   audio.water(brook, wet > 0.03 ? Math.min(1, speed / 16 + wet * 0.4) : 0);
 }
 // ---- out of the car --------------------------------------------------------------------------
 const walker = new Walker(), footSolids = [], footIn = { fwd: 0, side: 0, run: false, jump: false };
+// in snow every step leaves a boot print, left and right a hand apart (winter edition)
+walker.onStep = left => {
+  if (!WINTER) return;
+  const p = walker.pos, s = surface(p.x, p.z);
+  if ((s.snow || 0) < 0.02) return;
+  const vx = walker.v.x, vz = walker.v.z, d = Math.hypot(vx, vz) || 1, o = left ? 0.11 : -0.11;
+  const x = p.x + vz / d * o, z = p.z - vx / d * o;
+  fx.snowPrint(x, snowTop(x, z), z, vx, vz, Math.max(0.08, s.snow * 0.8));
+};
 let footStampT = 0;
 // the car to the road at the foot of the range, facing up it (key 0)
 function toMountains() {
@@ -678,6 +704,23 @@ function toMountains() {
   G.veh.place(x, height(x, z) + G.veh.spec.phys.comY + 0.1, z, heading);
   terrain.update(x, z, true);
   toast('Pod horami');
+}
+// key 6: to the edge of the nearest bog, on a track or the road that runs into it, facing in
+function toMarsh() {
+  if (!G.veh) return;
+  const f = focus(), M = marshNear(f.x, f.z);
+  if (!M) { toast('Bažina nikde blízko'); return; }
+  let best = null;
+  for (let r = 20; r < M.a * 1.3 && !best; r += 8) for (let a = 0; a < 6.283; a += 8 / r) {
+    const x = M.x + Math.cos(a) * r, z = M.z + Math.sin(a) * r, s = surface(x, z);
+    if ((s.kind === KIND.PATH || s.kind === KIND.ROAD) && marshAt(x, z) > 0.35 && !waterAt(x, z).on) { best = { x, z }; break; }
+  }
+  best ||= { x: M.x, z: M.z };
+  if (G.onFoot) getIn(true);
+  const heading = Math.atan2(M.x - best.x, M.z - best.z);
+  G.veh.place(best.x, height(best.x, best.z) + G.veh.spec.phys.comY + 0.1, best.z, heading);
+  terrain.update(best.x, best.z, true);
+  toast('Bažina');
 }
 function getOut(force) {
   const v = G.veh;
@@ -773,6 +816,7 @@ addEventListener('keydown', e => {
     return;
   }
   if ((e.code === 'KeyH' && e.shiftKey) || e.code === 'Digit0' || e.code === 'Numpad0') toMountains();
+  if (e.code === 'Digit6' || e.code === 'Numpad6') toMarsh();
   showPos(e);
   if (e.code === 'KeyF') { if (G.onFoot) getIn(); else getOut(); }
   if (e.code === 'KeyB' && G.onFoot) G.binoOn = !G.binoOn;
@@ -1014,7 +1058,9 @@ function cycleWeather() {
   toast(WEATHERS[G.wx].name);
 }
 // what the weather is where you are, for the clock
-function wxName() {
+// in winter the same weathers have their winter names (js/winter.js nameMap)
+function wxName() { const n = wxName0(); return WINTER?.nameMap?.[n] ?? n; }
+function wxName0() {
   const h = weather.here;
   if (G.hail > 0.12) return 'Kroupy';
   if (G.rain > 0.08) return G.storm ? 'Bouřka' : G.rain > 0.45 ? 'Déšť' : 'Mrholení';
@@ -1059,9 +1105,9 @@ function weatherFrame(dt) {
   const h = weather.here, wasHeavy = G.rain > 0.6;
   G.rain += (h.rain - G.rain) * Math.min(1, dt * 0.6);
   G.lid += (h.lid - G.lid) * Math.min(1, dt * 0.6);
-  G.storm = h.storm > 0.3; G.wet = h.wet;
+  G.storm = h.storm > 0.3; G.wet = WINTER ? h.wet * 0.15 : h.wet;   // (snow doesn't soak the ground the way rain does)
   if (G.rain > 0.6 && !wasHeavy) G.lightsOn = true;
-  LIT.uWet.value = G.wet; LIT.uRainK.value = G.rain; WEATHER.wet = G.wet; WEATHER.ice = h.ice;
+  LIT.uWet.value = G.wet; LIT.uRainK.value = WINTER ? 0 : G.rain;   // (snow makes no rings in the puddles) WEATHER.wet = G.wet; WEATHER.ice = h.ice;
   // the lid over the car, up the sun's slant: it's what dims the sun on the car, the houses and trunks
   const S = LIT.uWxS.value, lidSun = Math.max(weather.at(f.x + S.x, f.z + S.y, wxTmp).lid, 0.6 * weather.at(f.x + S.x * 5, f.z + S.y * 5, wxTmp).anvil);
   sky.lidHere = 1 - S.z * THREE.MathUtils.smoothstep(lidSun, 0.1, 0.85);
@@ -1083,7 +1129,7 @@ function weatherFrame(dt) {
   }
   G.flash = flash;
   grade.uniforms.uRain.value = G.rain; grade.uniforms.uFlash.value = flash * near;
-  audio.rain(G.rain);
+  audio.rain(WINTER ? 0 : G.rain);   // (falling snow makes no sound)
   // rain far off hangs under the lid as grey curtains
   scenePass.curtain.setRGB(...sky.over.horizon, THREE.LinearSRGBColorSpace).multiplyScalar(0.3 + flash * near * 3);
   // streaks round the camera, and drops where they land
@@ -1095,7 +1141,7 @@ function weatherFrame(dt) {
   windFrame(dt);
   hailFrame(dt, flash * near);
   tornadoFrame(dt);
-  if (G.rain > 0.05 && G.mode === 'play') {
+  if (G.rain > 0.05 && G.mode === 'play' && !WINTER) {
     const n = G.rain * dt * (Q.rain > 5000 ? 110 : 60);
     for (let k = n; k > Math.random(); k -= 1) {
       const a = Math.random() * 6.283, d = 1.5 + Math.sqrt(Math.random()) * 9, x = camera.position.x + Math.cos(a) * d, z = camera.position.z + Math.sin(a) * d;
@@ -1416,3 +1462,4 @@ requestAnimationFrame(frame);
 
 // test hook: the Browser pane throttles rAF, so tests pump frames by hand
 window.game = { saveMore, lookBy, toast, drone, deck, setDeck, clouds, tornadoes, torView, race, beginRace, fxaa, setQuality, scenePass, get mirror() { return { rt: mirrorRT, cam: mirrorCam, mat: mirrorMat, renderMirror, Q }; }, G, keys, tick, render, terrain, walker, getOut, getIn, rain, cycleWeather, weather, traffic, sky, renderer, camera, scene, setHour, setWeather, fx, pick, start, toMenu, THREE };
+WINTER?.main?.(window.game);

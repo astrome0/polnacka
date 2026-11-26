@@ -147,7 +147,7 @@ export class Vehicle {
       w.tick = (w.tick + 1) & 3;
       if (w.tick === 0) {
         const s = surface(cx, cz);
-        w.surf.kind = s.kind; w.surf.mu = s.mu * (1 - WEATHER.wet * (s.kind === KIND.ROAD ? 0.3 : s.kind === KIND.PATH ? 0.2 : 0.14)) * (1 - 0.35 * WEATHER.ice); w.surf.rough = s.rough; w.surf.drag = s.drag; w.surf.crop = s.crop; w.surf.panel = s.panel; w.surf.mud = s.mud;
+        w.surf.kind = s.kind; w.surf.mu = s.mu * (1 - WEATHER.wet * (s.kind === KIND.ROAD ? 0.3 : s.kind === KIND.PATH ? 0.2 : 0.14)) * (1 - 0.35 * WEATHER.ice); w.surf.rough = s.rough; w.surf.drag = s.drag; w.surf.crop = s.crop; w.surf.panel = s.panel; w.surf.mud = s.mud; w.surf.snow = s.snow || 0;
         normal(cx, cz, w.n ||= new THREE.Vector3());
         const wt = waterAt(cx, cz);
         // only the channel holds water: next to a stream the ground counts as dry at any height
@@ -167,7 +167,10 @@ export class Vehicle {
       w.mud = mud;
       // (p.bumpK: a tall soft tyre rolls over the small bumps a car's wheel drops into; the tractor's 0.5)
       const groundH = ground(cx, cz, mount.y) + (noise(cx * 2.6, cz * 2.6) + noise(cx * 7.1 + 4, cz * 7.1)) * surf.rough * (p.bumpK ?? 1)
-        - (mud > 0.04 ? mud * (0.03 + 0.2 * (w.dig || 0)) * (p.mudSink ?? 1) : 0);
+        - (mud > 0.04 ? mud * (0.03 + 0.2 * (w.dig || 0)) * (p.mudSink ?? 1) : 0)
+        // fresh snow (js/winter.js, metres deep, drawn as a layer on top of the ground): the tyre presses down
+        // through most of it and runs on what's packed under it
+        + (surf.snow || 0) * 0.15;
       w.wd = Math.max(0, w.wl - groundH);
       const denom = up.dot(n);
       const t = denom > 0.15 ? ((mount.x - cx) * n.x + (mount.y - groundH) * n.y + (mount.z - cz) * n.z) / denom : 1e3;

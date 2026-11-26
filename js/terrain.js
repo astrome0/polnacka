@@ -1,6 +1,7 @@
 // Streams baked chunks around the car, owns the crops, and remembers what was flattened or felled.
 import * as THREE from 'three';
-import { CHUNK, KIND, OBJ, height } from './world.js';
+import { CHUNK, KIND, OBJ, height, SEASON } from './world.js';
+import { snowMats, ORDER_IN, ORDER_LID } from './snowmat.js';
 import { makeDetail, makeCropAtlas, makeDeck } from './textures.js';
 import { WIND, LIT, LIT_VERT, LIT_FRAG, CLOUD } from './flora.js';
 
@@ -9,7 +10,7 @@ const HARD = new Set([KIND.PATH, KIND.FORD, KIND.BED, KIND.SCREE]);   // gravel 
 // [trunk radius, break impulse (Infinity = never), solid height]
 export const SOLID = {
   [OBJ.BEECH]: [0.34, 21000, 30], [OBJ.SPRUCE]: [0.3, 18000, 30], [OBJ.BIRCH]: [0.16, 7000, 20], [OBJ.OAK]: [0.72, Infinity, 20],
-  [OBJ.ROCK]: [0.86, Infinity, 1.1], [OBJ.STAND]: [0.8, 5000, 4.5], [OBJ.POLE]: [0.14, 6000, 8], [OBJ.POST]: [0.07, 500, 1.1], [OBJ.RAIL]: [0.2, Infinity, 1.05],
+  [OBJ.ROCK]: [0.86, Infinity, 1.1], [OBJ.SNAG]: [0.15, 3500, 5], [OBJ.STAND]: [0.8, 5000, 4.5], [OBJ.POLE]: [0.14, 6000, 8], [OBJ.POST]: [0.07, 500, 1.1], [OBJ.RAIL]: [0.2, Infinity, 1.05],
 };
 
 export class Terrain {
@@ -30,6 +31,7 @@ export class Terrain {
     this.indices = {};
     this.cropBase = this.makeTuftGeometry();
     this.atlas = makeCropAtlas();
+    if (SEASON.cropAtlas) this.atlas = SEASON.cropAtlas(THREE, this.atlas);   // (js/winter.js: the bog plants turn to straw)
     this.tuftGeoTime = WIND;
     this.boxTmp = new THREE.Matrix4();
     this.dyn = [];              // loose bales
@@ -54,7 +56,7 @@ export class Terrain {
   // Fresnel does most of the work: looking along a river is a mirror, looking down is glass.
   makeWaterMat(sky) {
     return new THREE.ShaderMaterial({
-      uniforms: { ...LIT, uSky: { value: sky }, uNrm: { value: this.detailN }, uDet: { value: this.detail }, uTime: WIND, uWake: this.wake },
+      uniforms: { ...LIT, uSky: { value: sky }, uNrm: { value: this.detailN }, uDet: { value: this.detail }, uTime: WIND, uWake: this.wake, uIce: { value: SEASON.frozen ? 1 : 0 } },
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
       vertexShader: LIT_VERT + /* glsl */`
         attribute vec4 aW; attribute float aShade;
@@ -66,7 +68,7 @@ export class Terrain {
           gl_Position = projectionMatrix * viewMatrix * wp;
         }`,
       fragmentShader: LIT_FRAG + /* glsl */`
-        uniform sampler2D uSky, uNrm, uDet; uniform float uTime, uRainK; uniform vec3 uSunDir, uSunCol; uniform vec4 uWake;
+        uniform sampler2D uSky, uNrm, uDet; uniform float uTime, uRainK, uIce; uniform vec3 uSunDir, uSunCol; uniform vec4 uWake;
         uniform mat4 uCarInv; uniform vec2 uCarBox;
         varying vec3 vP; varying vec4 vW; varying float vS;
         const float CYCLE = 2.6;
@@ -85,7 +87,9 @@ export class Terrain {
           // just above the waterline the bank is wet and dark
           if (depth <= 0.) { gl_FragColor = vec4(mix(vec3(.018, .016, .012) * vLight, vFogC, vFogA), .42 * smoothstep(-.2, -.02, depth)); return; }
           vec2 p = vP.xz, f = vW.yz;
-          float flow = length(f), rush = clamp(vW.w + flow * .1, 0., 1.);
+          // a bog pool (aW.w = -1): still, the colour of strong tea, black where it's deep, a good dark mirror
+          float bog = smoothstep(-.3, -.7, vW.w), fw = max(vW.w, 0.);
+          float flow = length(f), rush = clamp(fw + flow * .1, 0., 1.);
           vec2 n = flowN(p, f, .11) * (.1 + .32 * rush) + flowN(p, f, .37) * (.1 + .3 * rush);
           if (uRainK > .01) {
             // each cell of the grid has a drop landing at its own time and place, spreading as a ring
@@ -107,8 +111,9 @@ export class Terrain {
           sky = mix(sky, vec3(.07, .115, .04) * vLight, smoothstep(line, line * .32, R.y));
           float F = .025 + .975 * pow(1. - max(dot(V, N), 0.), 5.);
           // clear water: the bed shows through the shallows and only depth turns it dark
-          float thick = 1. - exp(-depth * .95);
-          vec3 body = mix(vec3(.07, .08, .05), vec3(.012, .03, .03), thick) * vLight;
+          float thick = 1. - exp(-depth * mix(.95, 5., bog));
+          vec3 body = mix(mix(vec3(.07, .08, .05), vec3(.012, .03, .03), thick), mix(vec3(.06, .035, .012), vec3(.008, .005, .002), thick), bog) * vLight;
+          sky *= 1. - .25 * bog;
           vec3 col = mix(body, sky, F);
           float a = mix(thick * .92, 1., F * .9);
           col += uSunCol * pow(max(dot(R, uSunDir), 0.), 420.) * 1.6 * vS * vSunK;
@@ -122,10 +127,25 @@ export class Terrain {
           float mixK = abs(2. * ta - 1.);
           float streak = mix(texture2D(uDet, u1).r * texture2D(uDet, u1 * .17).b, texture2D(uDet, u2).r * texture2D(uDet, u2 * .17).b, mixK) * 2.;
           float riffle = smoothstep(.46, .66, texture2D(uDet, vec2(q.x * .012, q.y * .004)).g);
-          float amt = clamp(vW.w * riffle * 1.3 + wake + (1. - smoothstep(.0, .1, depth)) * .12 * rush, 0., 1.);
+          float amt = clamp(fw * riffle * 1.3 + wake + (1. - smoothstep(.0, .1, depth)) * .12 * rush, 0., 1.);
           float foam = smoothstep(.62 - amt * .16, .98 - amt * .14, streak) * smoothstep(0., .35, amt) * .6;
           col = mix(col, vec3(.8, .84, .83) * vLight, foam);
           a = max(a, foam);
+          if (uIce > .5 && bog > .5) {
+            // Winter (js/winter.js): still water is frozen. Dark clear ice that mirrors the sky a little, a white
+            // haze of frozen bubbles and snow blown over it in drifts, a few long cracks. Flat: no ripples.
+            float Fi = .04 + .96 * pow(1. - max(V.y, 0.), 5.);
+            vec3 Ri = reflect(-V, vec3(0., 1., 0.)); Ri.y = abs(Ri.y) + .004;
+            vec3 skyI = texture2D(uSky, vec2(atan(Ri.x, Ri.z) / 6.28318 + .5, asin(normalize(Ri).y) / 3.14159 + .5)).rgb;
+            float haze = texture2D(uDet, p * .11).g, drift = smoothstep(.42, .72, texture2D(uDet, p * .021 + .3).b + haze * .35);
+            float crack = 1. - smoothstep(.0, .018, abs(texture2D(uDet, p * .035 + .7).r - .5));
+            vec3 ice = mix(vec3(.16, .2, .23), vec3(.42, .48, .54), haze * .7) * vLight;
+            ice = mix(ice, skyI * .8, Fi * .7);
+            ice = mix(ice, vec3(.84, .87, .92) * vLight, drift * .85);
+            ice = mix(ice, vec3(.75, .8, .86) * vLight, crack * .5 * (1. - drift));
+            col = ice + uSunCol * pow(max(dot(normalize(Ri), uSunDir), 0.), 300.) * .9 * vS * vSunK * (1. - drift);
+            a = 1.;
+          }
           a *= smoothstep(0., .06, depth);
           gl_FragColor = vec4(mix(col, vFogC, vFogA), a);
         }`,
@@ -149,9 +169,9 @@ export class Terrain {
       sh.uniforms.uMud = { value: mud || this.noMud }; sh.uniforms.uMudOn = { value: mud ? 1 : 0 };
       sh.uniforms.uCloudTex = LIT.uCloudTex; sh.uniforms.uCloudAmt = LIT.uCloudAmt; sh.uniforms.uCloudP = LIT.uCloudP; sh.uniforms.uCloudHere = this.cloudHere;
       sh.uniforms.uWxTex = LIT.uWxTex; sh.uniforms.uWxP = LIT.uWxP; sh.uniforms.uWxS = LIT.uWxS; sh.uniforms.uIceTex = LIT.uIceTex;
-      sh.uniforms.uWet = LIT.uWet; sh.uniforms.uRainK = LIT.uRainK; sh.uniforms.uSkyG = { value: this.skyTex }; sh.uniforms.uTimeG = WIND; sh.uniforms.uSunDirG = LIT.uSunDir; sh.uniforms.uSunColG = LIT.uSunCol;
+      sh.uniforms.uWet = LIT.uWet; sh.uniforms.uRainK = LIT.uRainK; sh.uniforms.uSnowG = { value: SEASON.surface ? 1 : 0 }; sh.uniforms.uSkyG = { value: this.skyTex }; sh.uniforms.uTimeG = WIND; sh.uniforms.uSunDirG = LIT.uSunDir; sh.uniforms.uSunColG = LIT.uSunCol;
       sh.vertexShader = 'attribute float aUnder; varying vec3 vW; varying float vUpY, vUnder;\n' + sh.vertexShader.replace('#include <fog_vertex>', '#include <fog_vertex>\n vW = (modelMatrix * vec4(transformed, 1.)).xyz; vUpY = normal.y; vUnder = aUnder;');
-      sh.fragmentShader = 'uniform sampler2D uDetail, uRoad, uCloudTex, uSkyG, uMud; uniform vec4 uCloudP; uniform float uMudOn, uRoadOn, uCloudAmt, uCloudHere, uWet, uRainK, uTimeG; uniform vec3 uSunDirG, uSunColG; varying vec3 vW; varying float vUpY, vUnder;\n' + CLOUD + '\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', /* glsl */`#include <lights_fragment_end>
+      sh.fragmentShader = 'uniform float uSnowG;\n' + 'uniform sampler2D uDetail, uRoad, uCloudTex, uSkyG, uMud; uniform vec4 uCloudP; uniform float uMudOn, uRoadOn, uCloudAmt, uCloudHere, uWet, uRainK, uTimeG; uniform vec3 uSunDirG, uSunColG; varying vec3 vW; varying float vUpY, vUnder;\n' + CLOUD + '\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', /* glsl */`#include <lights_fragment_end>
         float cloudK = cloudShade(texture2D(uCloudTex, cloudUv(vW.xz)).r) * lidShade(vW.xz) / uCloudHere;
         reflectedLight.directDiffuse *= cloudK; reflectedLight.directSpecular *= cloudK;`).replace('#include <roughnessmap_fragment>', /* glsl */`#include <roughnessmap_fragment>
         // worn asphalt catches a low sun, nothing else out here has a sheen
@@ -175,8 +195,20 @@ export class Terrain {
         // too steep for soil to hold (a mountain face, a road's cutting): bare grey rock in bands
         float rock = 1. - smoothstep(.42, .6, vUpY + (d2 - .5) * .12);
         if (rock > .01) col = mix(col, vec3(.2, .19, .17) * (.62 + .5 * d1 + .35 * d3) * (.85 + .3 * fract(vW.y * .37 + d2)), rock * .92);
-        float tr = smoothstep(.05, .75, sp.a);
+        // torn ground under a tyre only: the bumper's softer stamp (main.js, under 160 of 255) just lays the crop over
+        float tr = smoothstep(.64, .92, sp.a);
         vec3 torn = vec3(.082, .058, .038) * (.68 + .85 * d3 + .4 * d1);
+        // under snow (js/winter.js) a wheel leaves pressed snow, not torn soil: a grey-blue groove with a tread in it
+        // and the snow (15 cm or so) has depth: the print is a groove, its sides pushed up a little, lit by the low sun
+        // through the bump below (snowH, metres). The surface itself rolls gently, drifted by the wind.
+        float snowH = 0.;
+        if (uSnowG > .5) {
+          torn = vec3(.34, .37, .44) * (.82 + .26 * d3 + .12 * d1) * (.92 + .08 * step(.5, fract((wuv.x + wuv.y) * 5.)));
+          // (the grooves themselves are drawn by fx.js as clean ribbons that follow each tyre: this half-metre
+          // map made staircases of them. It still lays the dry grass over; the snow keeps its colour here.)
+          tr = 0.;
+          snowH = (d2 - .5) * .07 + (d1 - .5) * .015;
+        }
         if (uRoadOn > .5) {
           vec4 rd = texture2D(uRoad, vMapUv * ${(128 / 129).toFixed(6)} + ${(0.5 / 129).toFixed(6)});
           float dr = abs(rd.r), aw = fwidth(rd.r) * 1.2 + .012, on = 1. - smoothstep(4.5, 4.62, dr);
@@ -247,6 +279,13 @@ export class Terrain {
           float det = dot(sX, r1), hX = dFdx(mudH), hY = dFdy(mudH);
           vec3 bumped = normalize(abs(det) * base - sign(det) * (hX * r1 + hY * r2));
           normal = normalize(mix(base, bumped, clamp(mudK * 1.4, 0., 1.) * (1. - mudPool)));
+        }
+        if (uSnowG > .5) {
+          // the same bump for the snow's grooves and drifts (uSnowG is a uniform, so the derivatives stay valid)
+          vec3 sX2 = dFdx(-vViewPosition), sY2 = dFdy(-vViewPosition);
+          vec3 q1 = cross(sY2, normal), q2 = cross(normal, sX2);
+          float dt2 = dot(sX2, q1), gX = dFdx(snowH), gY = dFdy(snowH);
+          normal = normalize(abs(dt2) * normal - sign(dt2) * (gX * q1 + gY * q2));
         }`).replace('#include <opaque_fragment>', /* glsl */`
         {
           // the sky in puddles and on wet tarmac; rings spread from random points while it rains
@@ -323,7 +362,7 @@ export class Terrain {
           vWave = clamp((wd.z - .9) * lean * 1.8, -.3, .8);
           vec4 wp = modelMatrix * vec4(p + iA.xyz, 1.);
           vec2 cellP = vec2(mod(iB.w, 4.), floor(iB.w / 4.));
-          vTuv = vec2((cellP.x + .008 + uv.x * .984) / 4., 1. - (cellP.y + .004 + (1. - uv.y) * .992) / 4.);
+          vTuv = vec2((cellP.x + .008 + uv.x * .984) / 4., 1. - (cellP.y + .004 + (1. - uv.y) * .992) / 5.);
           vTint = ch.rgb; vRaw = iA.w > 40. ? 1. : 0.; vH = position.y; vTr = tr;
           // A tuft takes the shadow at its foot from the sun's shadow map, as the mean of four reads so
           // it fades at a shadow's edge. Grass in shade still gets the sky, a blade isn't a black card.
@@ -435,9 +474,19 @@ export class Terrain {
     c.mudTex = mudTex;
     const mesh = new THREE.Mesh(g, this.groundFor(tex, road, mudTex));
     mesh.position.set(d.cx * CHUNK, 0, d.cz * CHUNK); mesh.receiveShadow = true;
+    mesh.renderOrder = -3;   // (the ground first: the grooves in the snow, fx.js, are punched into it right after)
     mesh.matrixAutoUpdate = false; mesh.updateMatrix();
     this.scene.add(mesh);
     c.mesh = mesh; c.tex = tex; c.near = d.near; c.texN = d.texN; c.kinds = d.kinds; c.data = d.tex;
+    // winter edition: the tracks' old ruts and the plough's banks along the roads (worker.js, pits.js)
+    c.snowMeshes = [];
+    if (d.ruts || d.banks) {
+      const M = snowMats(), geo = (a, idx) => { const g = new THREE.BufferGeometry(); for (const k in a) g.setAttribute(k, new THREE.BufferAttribute(a[k], 3)); if (idx) g.setIndex(new THREE.BufferAttribute(idx, 1)); g.computeBoundingSphere(); return g; };
+      const add = (g, mat, order, shadow) => { const m = new THREE.Mesh(g, mat); m.renderOrder = order; m.receiveShadow = true; m.castShadow = shadow; m.matrixAutoUpdate = false; this.scene.add(m); c.snowMeshes.push(m); };
+      if (d.ruts) { add(geo({ position: d.ruts.pos, normal: d.ruts.nor, color: d.ruts.col }), M.inner, ORDER_IN, false); add(geo({ position: d.ruts.lid }), M.lid, ORDER_LID, false); }
+      // (the bank's normals from its own faces, along the road too: smooth over its gentle swells)
+      if (d.banks) { const g = geo({ position: d.banks.pos, normal: d.banks.nor, color: d.banks.col }, d.banks.idx); g.computeVertexNormals(); add(g, M.bank, 0, !this.q.lite); }
+    }
 
     if (d.patches) {
       c.mat = this.cropMat(tex);
@@ -492,6 +541,7 @@ export class Terrain {
   }
   disposeSurface(c) {
     if (c.water) { this.scene.remove(c.water); c.water.geometry.dispose(); c.water = null; }
+    if (c.snowMeshes) { for (const m of c.snowMeshes) { this.scene.remove(m); m.geometry.dispose(); } c.snowMeshes = null; }
     if (c.mesh) { this.scene.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh.material.dispose(); c.tex.dispose(); c.road?.dispose(); c.mudTex?.dispose(); c.mudTex = null; c.mesh = null; }
     for (const m of c.patches) { this.scene.remove(m); m.geometry.dispose(); }
     for (const m of c.details || []) { this.scene.remove(m); m.dispose(); }
@@ -574,7 +624,7 @@ export class Terrain {
       else {
         const prop = fl.props[o.type];
         const g = new THREE.Group();
-        const scale = o.type === OBJ.ROCK ? o.s * 1.1 : o.type === OBJ.LOG ? o.s : 1;
+        const scale = o.type === OBJ.ROCK ? o.s * 1.1 : o.type === OBJ.LOG || o.type === OBJ.SNAG ? o.s : 1;
         g.position.set(o.x, o.y - (o.type === OBJ.ROCK ? 0.2 : o.type === OBJ.BARN ? 0.3 : 0), o.z); g.rotation.y = o.rot; g.scale.setScalar(scale);
         if (o.type === OBJ.LOG) {
           // a trunk lies along the slope, so both ends touch the ground

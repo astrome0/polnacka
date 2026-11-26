@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeBark, makeLeafAtlas, makeWood, makeBale, makeRock, makeCrag, makeTiles } from './textures.js';
-import { OBJ, noise, RANGE } from './world.js';
+import { OBJ, noise, RANGE, SEASON } from './world.js';
 
 const R = (a, b) => a + Math.random() * (b - a);
 export const WIND = { value: 0 };
@@ -315,10 +315,13 @@ function bush() {
 export class Flora {
   constructor(renderer, scene) {
     this.leafTex = makeLeafAtlas();
+    // a season (js/winter.js) can swap the foliage: bare twigs on the broadleaves, snow on the spruce boughs.
+    // Done before the far cards are baked below, so the distant trees match.
+    if (SEASON.leafAtlas) this.leafTex = SEASON.leafAtlas(THREE, this.leafTex);
     this.leafMat = new THREE.ShaderMaterial({
-      uniforms: { ...LIT, uMap: { value: this.leafTex }, uTime: WIND }, side: THREE.DoubleSide,
+      uniforms: { ...LIT, uMap: { value: this.leafTex }, uTime: WIND, uSnow: { value: SEASON.leafSnow ? 1 : 0 } }, side: THREE.DoubleSide,
       vertexShader: LIT_VERT + /* glsl */`
-        attribute vec3 color; uniform float uTime; varying vec2 vUv2; varying vec3 vCol;
+        attribute vec3 color; uniform float uTime; varying vec2 vUv2; varying vec3 vCol, vWp;
         void main() {
           vec3 p = position;
           float hk = smoothstep(1., 14., p.y);
@@ -345,15 +348,30 @@ export class Flora {
           // leaves sit in each other's shadow, and in the next tree's: that's what gives a crown its depth
           litSun = sunSeen(wp.xyz, .55);
           litVertex(wp.xyz, normalize(mat3(M) * normal), .55);
-          vUv2 = uv; gl_Position = projectionMatrix * viewMatrix * wp;
+          vUv2 = uv; vWp = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp;
         }`,
       fragmentShader: LIT_FRAG + /* glsl */`
-        uniform sampler2D uMap; varying vec2 vUv2; varying vec3 vCol;
+        uniform sampler2D uMap; uniform float uSnow; varying vec2 vUv2; varying vec3 vCol, vWp;
         void main() {
           vec4 t = texture2D(uMap, vUv2); if (t.a < .5) discard;
           vec3 c = t.rgb * vCol;
+          float glow = 1.;
+          if (uSnow > 0.) {
+            // winter (js/winter.js): snow lies on the upper side of the spruce boughs (atlas cell 1), so the side
+            // of a card turned up toward the sky is white and seen from under the tree the needles stay dark.
+            // The card's own facing comes from the screen derivatives (the vertex normals are the crown's).
+            vec3 Nf = normalize(cross(dFdx(vWp), dFdy(vWp)));
+            if (dot(Nf, cameraPosition - vWp) < 0.) Nf = -Nf;
+            float conifer = step(.5, vUv2.x) * step(.5, vUv2.y);
+            float up = smoothstep(.0, .5, Nf.y);
+            float h = fract(sin(dot(floor(vUv2 * 70.), vec2(12.9898, 78.233))) * 43758.5453);
+            float clump = smoothstep(.3, .7, h * .7 + t.g * 1.4);
+            c = mix(c, vec3(.8, .83, .88) * (.7 + .3 * vCol.r), conifer * up * clump * uSnow * .92);
+            // bare twigs don't glow in the backlight the way thin leaves do
+            glow = mix(1., .2, (1. - conifer) * uSnow);
+          }
           // thin leaves let the sun through and turn it yellow-green
-          gl_FragColor = vec4(mix(c * vLight + c * vec3(1.5, 1.7, .55) * vGlow, vFogC, vFogA), 1.);
+          gl_FragColor = vec4(mix(c * vLight + c * vec3(1.5, 1.7, .55) * vGlow * glow, vFogC, vFogA), 1.);
         }`,
     });
     // the shadow pass reads these two to cut the leaf outline
@@ -511,6 +529,20 @@ export class Flora {
     const logParts = [new THREE.CylinderGeometry(0.22, 0.3, 5.2, 12, 1).rotateZ(Math.PI / 2).translate(0, 0.24, 0)];
     for (const [px, a, l] of [[-0.9, 0.7, 0.8], [1.2, -0.9, 0.55]]) logParts.push(new THREE.CylinderGeometry(0.04, 0.08, l, 6, 1).translate(0, l / 2, 0).rotateZ(a).translate(px, 0.4, 0.1));
     const logGeo = mergeGeometries(logParts);
+    // a dead birch in the bog: the bark still white, the top snapped off, a few bare stubs of branch
+    const snagParts = [], tp = new THREE.CylinderGeometry(0.075, 0.15, 5.4, 10, 6, true);
+    { const p = tp.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const y = p.getY(i) + 2.7, a = Math.atan2(p.getZ(i), p.getX(i));
+        // a slight crook up the trunk, and the break at the top ragged
+        p.setX(i, p.getX(i) + Math.sin(y * 0.7) * 0.06 + y * y * 0.004);
+        p.setY(i, y + (y > 5.3 ? Math.sin(a * 3) * 0.22 + Math.cos(a * 5) * 0.1 : 0));
+      } }
+    snagParts.push(tp);
+    for (const [y, a, l, r] of [[2.2, 0.6, 1.1, 0.035], [3.1, 2.7, 0.8, 0.03], [3.7, 4.4, 1.3, 0.03], [4.4, 1.5, 0.6, 0.025], [1.6, 5.3, 0.45, 0.03]])
+      snagParts.push(new THREE.CylinderGeometry(r * 0.5, r, l, 5, 1).translate(0, l / 2, 0).rotateZ(-0.95).rotateY(a).translate(Math.sin(y * 0.7) * 0.06 + y * y * 0.004, y, 0));
+    const snagGeo = mergeGeometries(snagParts.map(g => { g.deleteAttribute('uv'); const n = g.attributes.position.count, uv = new Float32Array(n * 2); for (let i = 0; i < n; i++) { uv[i * 2] = Math.atan2(g.attributes.position.getZ(i), g.attributes.position.getX(i)) / 6.283 + 0.5; uv[i * 2 + 1] = g.attributes.position.getY(i) / 2.5; } g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); return g.index ? g.toNonIndexed() : g; }));
+    snagGeo.computeVertexNormals();
     // roadside marker post: white with a black band
     const post = [box(0.1, 0.72, 0.07, 0, 0.36, 0), box(0.1, 0.1, 0.07, 0, 0.98, 0)];
     return {
@@ -518,6 +550,7 @@ export class Flora {
       [OBJ.CHURCH]: { parts: [[mergeGeometries([tower, nave]), new THREE.MeshLambertMaterial({ color: 0xf2eee3 })], [naveRoof, this.house.roofM], [spire, new THREE.MeshLambertMaterial({ color: 0x4e7a70 })], [crossG, new THREE.MeshLambertMaterial({ color: 0xc8a43c })], [mergeGeometries(churchGlass), this.house.glassM]] },
       [OBJ.BALE]: { parts: [[baleGeo, bale]] },
       [OBJ.LOG]: { parts: [[logGeo, this.barkMats.dark]], length: 5.2 },
+      [OBJ.SNAG]: { parts: [[snagGeo, new THREE.MeshLambertMaterial({ map: this.barks.birch, color: 0xc9c4b8, side: THREE.DoubleSide })]] },
       [OBJ.ROCK]: { parts: [[rockGeo, rock]] },
       [OBJ.CRAG]: { variants: [[1, 1.45, 0.85], [1.45, 0.75, 1.1], [1.1, 1.05, 1]].map((sh, i) => cragGeo(i, sh)), mat: crag },
       [OBJ.BARN]: { parts: [[mergeGeometries(barnParts), wood], [roof, new THREE.MeshLambertMaterial({ color: 0x6d4a3a, side: THREE.DoubleSide })], [gable, darkWood]] },

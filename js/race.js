@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { CARS } from './cars.js';
 import { Driver, makeLook } from './people.js';
 import { Vehicle } from './physics.js';
-import { grid, cellAt, surface, height, waterAt, inVillage, mountainAt, KIND, OBJ } from './world.js';
+import { grid, cellAt, surface, height, waterAt, inVillage, mountainAt, marshAt, KIND, OBJ } from './world.js';
 
 const { lineU, lineV, pathU, pathV, cellKind, point } = grid;
 const STEP = 6, GATE_GAP = 180, GRID_S = 40;
@@ -114,6 +114,7 @@ function drivable(pts, type) {
     if (w.on && w.edge < 0) { const lvl = w.lvl; if (lvl - height(p.x, p.z) > 0.55) return false; }
     if (type === 'field' && inVillage(p.x, p.z)) return false;
     if (mountainAt(p.x, p.z) > 0) return false;     // no tracks up there
+    if (marshAt(p.x, p.z) > 0.3) return false;      // nor through a bog: the bots would all sink in it
   }
   return true;
 }
