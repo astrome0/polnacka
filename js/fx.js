@@ -2,8 +2,7 @@
 import * as THREE from 'three';
 import { softDot } from './textures.js';
 import { ground, snowTop } from './world.js';
-import { writePit, LID_V, PIT_V, SNOW } from './pits.js';
-import { snowMats, ORDER_IN, ORDER_LID } from './snowmat.js';
+import * as DEF from './snowdeform.js';
 
 const MAX = 2400, TRACK = 3000, STRACK = 9000;   // (STRACK: pits in the snow, tyre grooves and boot prints, winter only)
 const R = (a, b) => a + Math.random() * (b - a);
@@ -84,65 +83,25 @@ export class FX {
     this.trackMat.uniforms.uHead.value = i;
     Object.assign(l, { x, y, z, ax: nx, az: nz, run });
   }
-  // Tracks in snow (winter edition) are real grooves: for every stretch of a tyre's path (and every boot print)
-  // a little pit is built, a floor at the depth the tyre sank to, walls up to the snow's surface. The terrain's
-  // snow is one solid surface, so the opening is kept free of it by the drawing order alone (no stencil):
-  // the pit's inside is drawn first of all, then a lid at the surface that draws no colour but leaves its depth,
-  // then the ground, which fails its depth test under the lid and so leaves the inside showing there; outside
-  // the opening the ground is nearer and covers the pit. A wheel behind the lid would be cut at the surface, so
-  // a groove is laid a little behind the tyre (snowTrack). Ring buffers: the oldest pits give way to new ones.
-  makeSnowPits() {
-    const N = STRACK, T = THREE, M = snowMats();
-    const lid = new T.BufferGeometry(), inner = new T.BufferGeometry();
-    lid.setAttribute('position', new T.BufferAttribute(new Float32Array(N * LID_V * 3), 3).setUsage(T.DynamicDrawUsage));
-    inner.setAttribute('position', new T.BufferAttribute(new Float32Array(N * PIT_V * 3), 3).setUsage(T.DynamicDrawUsage));
-    inner.setAttribute('normal', new T.BufferAttribute(new Float32Array(N * PIT_V * 3), 3).setUsage(T.DynamicDrawUsage));
-    inner.setAttribute('color', new T.BufferAttribute(new Float32Array(N * PIT_V * 3), 3).setUsage(T.DynamicDrawUsage));
-    this.pitLid = new T.Mesh(lid, M.lid); this.pitIn = new T.Mesh(inner, M.inner);
-    this.pitIn.renderOrder = ORDER_IN; this.pitLid.renderOrder = ORDER_LID;
-    this.pitLid.frustumCulled = this.pitIn.frustumCulled = false;
-    this.pitIn.receiveShadow = true;
-    this.scene.add(this.pitLid, this.pitIn);
-    this.pitN = 0;
-  }
-  // one fresh pit (pits.js writePit), into the ring
-  pit(q, f, endA, endB, floorK) {
-    if (!this.pitIn) this.makeSnowPits();
-    const i = this.pitN++ % STRACK, lg = this.pitLid.geometry.attributes.position, A = this.pitIn.geometry.attributes;
-    writePit(lg.array, i * LID_V, A.position.array, A.normal.array, A.color.array, i * PIT_V, q, f, endA, endB, SNOW.map(c => c * floorK));
-    lg.needsUpdate = A.position.needsUpdate = A.normal.needsUpdate = A.color.needsUpdate = true;
-  }
-  // A tyre through snow: y is the snow's surface where it is, depth how far the tyre went down (the floor), halfW
-  // half the groove's width at the top (the walls lean in a little toward the floor).
-  snowTrack(w, x, y, z, halfW, depth) {
-    // laid 45 cm behind where the tyre touches (the way it's going), so the lid never cuts the tyre in it
-    const s = w.sraw;
-    if (!s) { w.sraw = { x, z }; return; }
-    const mx = x - s.x, mz = z - s.z, md = Math.hypot(mx, mz);
-    if (md < 0.05) return;
-    if (md > 5) { w.sraw = { x, z }; w.sprint = null; return; }
-    s.x = x; s.z = z;
-    x -= mx / md * 0.45; z -= mz / md * 0.45; y = snowTop(x, z);
+  // Tracks in snow (winter edition): a tyre's groove and a boot print are laid into the snow's height map
+  // (snowdeform.js), which the ground's shader follows down by parallax: real depth, walls and floor, and where
+  // grooves cross they simply run into one another.
+  // A tyre through snow: depth how far it went down, halfW half the groove's width at the top (the floor a little
+  // narrower, the walls rounding into it); dirt 0..1 how much earth shows on the floor. y is unused (the map is
+  // relative to the drawn snow's top).
+  snowTrack(w, x, y, z, halfW, depth, dirt = 0) {
     const l = w.sprint;
-    if (!l) { w.sprint = { x, y, z, ax: 0, az: 0, d: depth, on: false, first: true }; return; }
-    const dx = x - l.x, dz = z - l.z, d = Math.hypot(dx, dz);
-    if (d < 0.3) return;
-    if (d > 5) { w.sprint = null; return; }
-    const nx = dz / d, nz = -dx / d;
-    if (!l.on) { l.ax = nx; l.az = nz; l.on = true; }
-    const h = halfW, hf = halfW * 0.8;
-    const q = [[l.x + l.ax * h, l.y, l.z + l.az * h], [l.x - l.ax * h, l.y, l.z - l.az * h], [x + nx * h, y, z + nz * h], [x - nx * h, y, z - nz * h]];
-    const f = [[l.x + l.ax * hf, l.y - l.d, l.z + l.az * hf], [l.x - l.ax * hf, l.y - l.d, l.z - l.az * hf], [x + nx * hf, y - depth, z + nz * hf], [x - nx * hf, y - depth, z - nz * hf]];
-    this.pit(q, f, l.first, false, 0.86);
-    Object.assign(l, { x, y, z, ax: nx, az: nz, d: depth, first: false });
+    if (!l) { w.sprint = { x, z, d: depth }; return; }
+    const d = Math.hypot(x - l.x, z - l.z);
+    if (d < 0.08) return;
+    if (d > 5) { w.sprint = { x, z, d: depth }; return; }
+    DEF.stroke(l.x, l.z, x, z, halfW, halfW * 0.62, Math.min(depth, l.d), dirt);
+    l.x = x; l.z = z; l.d = depth;
   }
-  // a boot print, 30 cm long and 12 wide, pressed 10 cm into the snow, heading (dx, dz); y the surface
+  // a boot print, 30 cm long and 12 wide, pressed into the snow, heading (dx, dz)
   snowPrint(x, y, z, dx, dz, depth = 0.1) {
-    const d = Math.hypot(dx, dz) || 1, fx = dx / d, fz = dz / d, nx = fz, nz = -fx;
-    const L = 0.15, H = 0.065, D = depth, Lf = 0.12, Hf = 0.05;
-    const c = (s, t, yy, hl, hw) => [x + fx * s * hl + nx * t * hw, yy, z + fz * s * hl + nz * t * hw];
-    this.pit([c(-1, 1, y, L, H), c(-1, -1, y, L, H), c(1, 1, y, L, H), c(1, -1, y, L, H)],
-      [c(-1, 1, y - D, Lf, Hf), c(-1, -1, y - D, Lf, Hf), c(1, 1, y - D, Lf, Hf), c(1, -1, y - D, Lf, Hf)], true, true, 0.82);
+    const d = Math.hypot(dx, dz) || 1, fx = dx / d * 0.1, fz = dz / d * 0.1;
+    DEF.stroke(x - fx, z - fz, x + fx, z + fz, 0.065, 0.04, depth, 0);
   }
   // field: it goes with a tornado's wind (this.field), up and round, not only with the day's
   spawn(x, y, z, vx, vy, vz, life, size, grow, r, g, b, a, grav, drag, stick, field = false) {

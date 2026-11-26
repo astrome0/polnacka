@@ -80,7 +80,7 @@ const SHAFT_FRAG = DEPTH + /* glsl */`
   }`.replace('vec2 step =', 'vec2 stp =').replace('vUv + step *', 'vUv + stp *').replace('p += step;', 'p += stp;');
 const COMPOSE_FRAG = DEPTH + /* glsl */`
   uniform sampler2D tColor, tAO, tShaft, tCloud, tTor, uWxTex, uWindTex, uIceTex;
-  uniform mat3 uCamRot; uniform vec3 uCam, uMistCol, uShaftCol, uCurtain, uDustCol, uFogCol; uniform float uAO, uMist, uMistY, uTorOn, uFogD; uniform vec4 uWxP; uniform vec2 uWxOff, uWindOff, uTilt;
+  uniform mat3 uCamRot; uniform vec3 uCam, uMistCol, uShaftCol, uCurtain, uDustCol, uFogCol; uniform float uAO, uMist, uMistY, uTorOn, uFogD; uniform vec4 uWxP, uWhite; uniform vec2 uWxOff, uWindOff, uTilt;
   ${HAZE}
   float hash1(float x) { return fract(sin(x * 12.9898) * 43758.5453); }
   float vnoise(float x) { float i = floor(x), f = fract(x); return mix(hash1(i), hash1(i + 1.), f * f * (3. - 2. * f)); }
@@ -172,6 +172,11 @@ const COMPOSE_FRAG = DEPTH + /* glsl */`
       vec3 cc = mix(uCurtain, uCurtain * 2.4 * vec3(.92, 1., 1.02), clamp(accH / max(acc, 1.), 0., 1.) * .85);
       c = mix(c, cc, clamp(veil, 0., .9));
     }
+    if (uWhite.w > 0.) {
+      // a blizzard: driven snow fills the air evenly, every way you look, the sky, the clouds and the rain shafts with it
+      float dist = d > .99999 ? 1e5 : length(viewAt(vUv, d));
+      c = mix(c, uWhite.rgb, 1. - exp(-dist * uWhite.w));
+    }
     // A tornado (tornado.js) was marched against the depth already, so it goes over everything,
     // the mist and the rain shafts behind it included (they are summed out to the sky); its own
     // haze, thicker in rain, stands for the air between.
@@ -214,7 +219,10 @@ export class ScenePass extends Pass {
       uAO: { value: 1 }, uMist: { value: 0 }, uMistY: { value: 0 },
       uWxTex: LIT.uWxTex, uWxP: LIT.uWxP, uCurtain: { value: new THREE.Color() }, uWxOff: { value: new THREE.Vector2() },
       uWindTex: LIT.uWindTex, uWindOff: LIT.uWindOff, uIceTex: LIT.uIceTex, uTilt: { value: new THREE.Vector2() }, uDustCol: { value: new THREE.Color() },
+      uWhite: { value: new THREE.Vector4(0, 0, 0, 0) },   // (w must start at 0: a Vector4's own default is 1)
     });
+    // a whiteout (winter's blizzard, blizzard.js): rgb its colour, w how thick per metre. 0 = none
+    this.white = this.compM.uniforms.uWhite.value;
     this.curtain = this.compM.uniforms.uCurtain.value;
     this.dustCol = this.compM.uniforms.uDustCol.value; this.tilt = this.compM.uniforms.uTilt.value;
     this.lumM = material(LUM_FRAG, { tColor: { value: this.rt.texture } });

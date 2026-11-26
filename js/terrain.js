@@ -1,7 +1,8 @@
 // Streams baked chunks around the car, owns the crops, and remembers what was flattened or felled.
 import * as THREE from 'three';
 import { CHUNK, KIND, OBJ, height, SEASON } from './world.js';
-import { snowMats, ORDER_IN, ORDER_LID } from './snowmat.js';
+import { snowMats } from './snowmat.js';
+import * as DEF from './snowdeform.js';
 import { makeDetail, makeCropAtlas, makeDeck } from './textures.js';
 import { WIND, LIT, LIT_VERT, LIT_FRAG, CLOUD } from './flora.js';
 
@@ -170,6 +171,7 @@ export class Terrain {
       sh.uniforms.uCloudTex = LIT.uCloudTex; sh.uniforms.uCloudAmt = LIT.uCloudAmt; sh.uniforms.uCloudP = LIT.uCloudP; sh.uniforms.uCloudHere = this.cloudHere;
       sh.uniforms.uWxTex = LIT.uWxTex; sh.uniforms.uWxP = LIT.uWxP; sh.uniforms.uWxS = LIT.uWxS; sh.uniforms.uIceTex = LIT.uIceTex;
       sh.uniforms.uWet = LIT.uWet; sh.uniforms.uRainK = LIT.uRainK; sh.uniforms.uSnowG = { value: SEASON.surface ? 1 : 0 }; sh.uniforms.uSkyG = { value: this.skyTex }; sh.uniforms.uTimeG = WIND; sh.uniforms.uSunDirG = LIT.uSunDir; sh.uniforms.uSunColG = LIT.uSunCol;
+      if (SEASON.surface) { sh.uniforms.uDef = DEF.U.uDef; sh.uniforms.uDefW = DEF.U.uDefW; }
       sh.vertexShader = 'attribute float aUnder; varying vec3 vW; varying float vUpY, vUnder;\n' + sh.vertexShader.replace('#include <fog_vertex>', '#include <fog_vertex>\n vW = (modelMatrix * vec4(transformed, 1.)).xyz; vUpY = normal.y; vUnder = aUnder;');
       sh.fragmentShader = 'uniform float uSnowG;\n' + 'uniform sampler2D uDetail, uRoad, uCloudTex, uSkyG, uMud; uniform vec4 uCloudP; uniform float uMudOn, uRoadOn, uCloudAmt, uCloudHere, uWet, uRainK, uTimeG; uniform vec3 uSunDirG, uSunColG; varying vec3 vW; varying float vUpY, vUnder;\n' + CLOUD + '\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', /* glsl */`#include <lights_fragment_end>
         float cloudK = cloudShade(texture2D(uCloudTex, cloudUv(vW.xz)).r) * lidShade(vW.xz) / uCloudHere;
@@ -304,6 +306,33 @@ export class Terrain {
           outgoingLight += min(skyW, vec3(.9)) * kW * .55 * cloudK;
         }
         #include <opaque_fragment>`);
+      // Winter (snowdeform.js): every groove in the snow is one height map, followed down by parallax. Only compiled
+      // in winter: it writes gl_FragDepth, which costs the ground its early depth test.
+      if (SEASON.surface) {
+        sh.fragmentShader = '#define SNOWDEF\nuniform mat4 projectionMatrix;\n' + sh.fragmentShader
+          .replace('varying vec3 vW; varying float vUpY, vUnder;\n', 'varying vec3 vW; varying float vUpY, vUnder;\n' + DEF.GLSL_HEAD + '\n')
+          .replace('void main() {', 'void main() {\n' + DEF.GLSL_MAIN)
+          .replace('diffuseColor.rgb *= col;', /* glsl */`
+        if (defDepth > .003) {
+          // pressed snow, a little blue-grey; the earth on the floor where the snow went right down; and the sky
+          // reaches less far into a deep groove
+          col = mix(col, col * vec3(.8, .83, .9), smoothstep(.01, .1, defDepth));
+          col = mix(col, vec3(.1, .085, .06) * (.8 + .4 * d1), clamp(defDirt, 0., 1.) * smoothstep(.03, .12, defDepth));
+          col *= 1. - .3 * smoothstep(.05, .45, defDepth);
+        }
+        diffuseColor.rgb *= col;`)
+          .replace('#include <emissivemap_fragment>', /* glsl */`
+        if (defDepth > .003) normal = normalize((viewMatrix * vec4(defN, 0.)).xyz);
+        #include <emissivemap_fragment>`)
+          .replace('reflectedLight.directDiffuse *= cloudK;', 'reflectedLight.directDiffuse *= cloudK * defShadow;')
+          // the shadows (the car's, a tree's) fall where the eye meets the snow down in the groove, not on the
+          // untouched top over it: the shadow map's coordinate moves with the point (the matrix is linear)
+          .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin
+            .replace('vDirectionalShadowCoord[ i ] )', 'vDirectionalShadowCoord[ i ] + directionalShadowMatrix[ i ] * vec4( defHit - vW, 0. ) )'))
+          // and the sky's sheen on wet snow belongs to the top, not to the floor of a groove
+          .replace('kW *= 1. - .48 * mudPool;', 'kW *= 1. - .48 * mudPool;\n          kW *= 1. - smoothstep(.003, .03, defDepth);');
+        sh.fragmentShader = sh.fragmentShader.replace('#define SNOWDEF\n', '#define SNOWDEF\n#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0\nuniform mat4 directionalShadowMatrix[ NUM_DIR_LIGHT_SHADOWS ];\n#endif\n');
+      }
     };
     m.customProgramCacheKey = () => 'ground';
     return m;
@@ -401,6 +430,18 @@ export class Terrain {
     });
   }
 
+  // The height of the drawn ground mesh at (x, z), as its triangles have it (null where no chunk is drawn yet):
+  // the coarse mesh strays from the true height between its vertices, and a snow pit's lid (fx.js) has to sit
+  // on what's drawn, or the ground covers the pit in places. Triangles as in getIndex: (a, c, b), (b, c, d).
+  meshTop(x, z) {
+    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK), c = this.chunks.get(key(cx, cz));
+    if (!c || !c.mesh || !c.gridN) return null;
+    const n = c.gridN, cell = CHUNK / n, V = n + 1, P = c.mesh.geometry.attributes.position.array;
+    const fx = (x - cx * CHUNK) / cell, fz = (z - cz * CHUNK) / cell, i = Math.min(n - 1, Math.floor(fx)), j = Math.min(n - 1, Math.floor(fz));
+    const u = fx - i, v = fz - j, h = (ii, jj) => P[((j + jj) * V + i + ii) * 3 + 1];
+    return u + v <= 1 ? h(0, 0) + (h(1, 0) - h(0, 0)) * u + (h(0, 1) - h(0, 0)) * v
+      : h(1, 1) + (h(0, 1) - h(1, 1)) * (1 - u) + (h(1, 0) - h(1, 1)) * (1 - v);
+  }
   getIndex(n) {
     if (this.indices[n]) return this.indices[n];
     const V = n + 1, idx = [], base = V * V;
@@ -477,13 +518,14 @@ export class Terrain {
     mesh.renderOrder = -3;   // (the ground first: the grooves in the snow, fx.js, are punched into it right after)
     mesh.matrixAutoUpdate = false; mesh.updateMatrix();
     this.scene.add(mesh);
-    c.mesh = mesh; c.tex = tex; c.near = d.near; c.texN = d.texN; c.kinds = d.kinds; c.data = d.tex;
+    c.mesh = mesh; c.tex = tex; c.near = d.near; c.texN = d.texN; c.kinds = d.kinds; c.data = d.tex; c.gridN = d.gridN;
     // winter edition: the tracks' old ruts and the plough's banks along the roads (worker.js, pits.js)
     c.snowMeshes = [];
-    if (d.ruts || d.banks) {
+    if (d.ruts?.length || d.banks) {
       const M = snowMats(), geo = (a, idx) => { const g = new THREE.BufferGeometry(); for (const k in a) g.setAttribute(k, new THREE.BufferAttribute(a[k], 3)); if (idx) g.setIndex(new THREE.BufferAttribute(idx, 1)); g.computeBoundingSphere(); return g; };
       const add = (g, mat, order, shadow) => { const m = new THREE.Mesh(g, mat); m.renderOrder = order; m.receiveShadow = true; m.castShadow = shadow; m.matrixAutoUpdate = false; this.scene.add(m); c.snowMeshes.push(m); };
-      if (d.ruts) { add(geo({ position: d.ruts.pos, normal: d.ruts.nor, color: d.ruts.col }), M.inner, ORDER_IN, false); add(geo({ position: d.ruts.lid }), M.lid, ORDER_LID, false); }
+      // the old ruts go into the snow's height map (snowdeform.js) with the fresh grooves: one relief, any crossing
+      if (d.ruts) { if (c.defSrc) DEF.removeStatic(c.defSrc); c.defSrc = DEF.addStatic(d.ruts, 0.36, 0.22); }
       // (the bank's normals from its own faces, along the road too: smooth over its gentle swells)
       if (d.banks) { const g = geo({ position: d.banks.pos, normal: d.banks.nor, color: d.banks.col }, d.banks.idx); g.computeVertexNormals(); add(g, M.bank, 0, !this.q.lite); }
     }
@@ -542,6 +584,7 @@ export class Terrain {
   disposeSurface(c) {
     if (c.water) { this.scene.remove(c.water); c.water.geometry.dispose(); c.water = null; }
     if (c.snowMeshes) { for (const m of c.snowMeshes) { this.scene.remove(m); m.geometry.dispose(); } c.snowMeshes = null; }
+    if (c.defSrc) { DEF.removeStatic(c.defSrc); c.defSrc = null; }
     if (c.mesh) { this.scene.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh.material.dispose(); c.tex.dispose(); c.road?.dispose(); c.mudTex?.dispose(); c.mudTex = null; c.mesh = null; }
     for (const m of c.patches) { this.scene.remove(m); m.geometry.dispose(); }
     for (const m of c.details || []) { this.scene.remove(m); m.dispose(); }

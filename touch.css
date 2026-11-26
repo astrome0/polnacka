@@ -42,6 +42,10 @@ body.t-stick #touch .tzone.right { width: 58%; }
 .tbtn.jump { right: calc(24px + env(safe-area-inset-right)); bottom: calc(30px + env(safe-area-inset-bottom)); }
 .tbtn.run { right: calc(112px + env(safe-area-inset-right)); bottom: calc(30px + env(safe-area-inset-bottom)); }
 .tbtn.bino { right: calc(30px + env(safe-area-inset-right)); bottom: calc(120px + env(safe-area-inset-bottom)); }
+/* on foot in winter (snowman.js adds them): throw, scoop into the stock, roll a ball */
+.tbtn.snowThrow { right: calc(112px + env(safe-area-inset-right)); bottom: calc(112px + env(safe-area-inset-bottom)); }
+.tbtn.snowScoop { right: calc(194px + env(safe-area-inset-right)); bottom: calc(30px + env(safe-area-inset-bottom)); }
+.tbtn.snowRoll { right: calc(194px + env(safe-area-inset-right)); bottom: calc(112px + env(safe-area-inset-bottom)); }
 /* drone */
 .tbtn.dup { right: calc(24px + env(safe-area-inset-right)); bottom: calc(100px + env(safe-area-inset-bottom)); }
 .tbtn.ddown { right: calc(30px + env(safe-area-inset-right)); bottom: calc(26px + env(safe-area-inset-bottom)); }

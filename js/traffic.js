@@ -201,6 +201,8 @@ export class Traffic {
   // how fast this driver wants to go on an open road: the limit, the village, their style
   // (what's ahead of them and getting round it is npcdrive.js plan)
   speedGoal(m, dt, x, z) {
+    // a driver who means to get out and have a word (angry.js) pulls up where they are
+    if (m.halt) return 0;
     const st = m.style || STYLES.normal;
     m.check -= dt;
     if (!(m.check > 0)) { m.check = 0.8; m.limit = inVillage(x, z) ? Math.min(m.target, st.village ?? 14) : m.target; }

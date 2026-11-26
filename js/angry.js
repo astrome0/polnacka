@@ -21,6 +21,11 @@ const LINES = {
   slap: ['Plesk!', 'Au!', '„Tohle sis zasloužil!“', 'Jauvajs!'],
   chase: ['„Stůj! Kam jedeš?!“', '„Ujíždí! Ujíždí!“', '„Já si tě najdu!“'],
   giveUp: ['„…no počkej, já si tvou značku pamatuju!“', 'Řidič to vzdal a funí'],
+  // a snowball at their car (winter, snowman.js): they stop, get out and give as good as they got
+  snow: ['„Chceš válku? Máš ji mít!“', '„Na, tady máš!“', '„Počkej, ty ušáku!“', '„To bys koukal, co?“', '„Ještě jednu!“'],
+  snowHit: ['„Au! Do ucha!“', '„Hej, to studí!“', '„No počkej!“'],
+  snowQuit: ['„Dobře, dobře, vzdávám se!“', '„Ty máš ale mušku…“', '„Už dost, je mi zima!“'],
+  snowDone: ['„…a ať už tě tu nevidím!“', 'Řidič se smíchy oprašuje kabát'],
 };
 
 // hooks (main.js): player() → { pos, inCar, veh, eyeX, eyeZ, speed }, bang(worldPoint, normal), dragOut(), slap(dir, hard), say(text)
@@ -30,12 +35,15 @@ export class Reactions {
     this.list = [];
   }
   // a car the player crashed into: its driver will do something about it
-  start(m) {
+  // (kind: force one, e.g. 'snow' for a snowball fight; otherwise the driver's temper picks)
+  start(m, force = null) {
     if (!m.driver || m.react || this.list.length >= 2) return;
     const L = m.driver.look, old = L.age === 'old';
     const r = L.temper * 0.75 + (1 - L.calm) * 0.25 + R(-0.12, 0.12) - (old ? 0.18 : 0);
     // (we want the good stuff more often: roughly drag 37 %, bang 25 %, shout 16 %, phone 12 %, shaken 10 %)
-    const kind = r < 0.12 ? 'shaken' : r < 0.24 ? 'phone' : r < 0.36 ? 'shout' : r < 0.55 ? 'bang' : 'drag';
+    const kind = force || (r < 0.12 ? 'shaken' : r < 0.24 ? 'phone' : r < 0.36 ? 'shout' : r < 0.55 ? 'bang' : 'drag');
+    // the car pulls up first (a crash stops it anyway; a snowball doesn't): traffic.js speedGoal brakes it to a halt
+    m.halt = true;
     const a = { m, kind, old, state: 'settle', t: 0, phase: 0, yaw: m.heading, person: null, hits: 0, said: 0, look: L };
     m.react = a; this.list.push(a);
   }
@@ -66,7 +74,7 @@ export class Reactions {
       }
       case 'out': {      // a moment by the door, looking at the damage, then off to what they meant to do
         this.pose(a, 'stand'); this.face(a, P.pos, dt);
-        if (a.t > 1.2) { a.t = 0; a.state = a.kind === 'phone' ? 'phone' : 'approach'; if (a.kind === 'phone') H.say(pick(LINES.phone)); }
+        if (a.t > 1.2) { a.t = 0; a.state = a.kind === 'phone' ? 'phone' : a.kind === 'snow' && H.snowThrow ? 'snow' : 'approach'; if (a.kind === 'phone') H.say(pick(LINES.phone)); if (a.state === 'snow') { a.hits = 0; a.hitBy = 0; H.say(pick(LINES.snow)); } }
         break;
       }
       case 'phone': {    // calls someone by the car, then photographs the damage and you
@@ -131,9 +139,23 @@ export class Reactions {
         if (a.hits >= 3 && a.t > 3 * beat + 0.8) { a.state = 'return'; a.t = 0; }
         break;
       }
+      case 'snow': {     // a snowball fight: keeps a throw's distance, scoops and throws at you, ~1.5 s a ball
+        const d = Math.hypot(P.pos.x - a.pos.x, P.pos.z - a.pos.z);
+        if (d > 11) this.walkTo(a, P.pos, d > 18 ? RUN : WALK * 1.3, dt, d > 18 ? 'run' : 'walk');
+        else { this.face(a, P.pos, dt); this.pose(a, 'punch', Math.min(1, (a.t % 1.5) / 1.5)); }
+        if (d <= 11 && a.t > (a.hits + 1) * 1.5) {
+          a.hits++;
+          H.snowThrow(tv2.set(a.pos.x, a.pos.y + 1.7, a.pos.z), P);
+          if (a.hits % 3 === 2) H.say(pick(LINES.snow));
+        }
+        // you hit them back: a word each time, the third and they've had enough
+        if (a.hitBy !== a.sawHit) { a.sawHit = a.hitBy; if (a.hitBy >= 3) { H.say(pick(LINES.snowQuit)); a.state = 'return'; a.t = 0; a.run = true; break; } H.say(pick(LINES.snowHit)); }
+        if (a.hits >= 9 || P.speed > 8 || d > 40) { H.say(pick(LINES.snowDone)); a.state = 'return'; a.t = 0; }
+        break;
+      }
       case 'return': {   // back to the car and in
         const door = this.doorPoint(a.m);
-        this.walkTo(a, door, WALK, dt);
+        this.walkTo(a, door, a.run ? RUN : WALK, dt, a.run ? 'run' : 'walk');
         if (Math.hypot(door.x - a.pos.x, door.z - a.pos.z) < 0.4 || a.t > 20) this.getIn(a);
         break;
       }
@@ -170,7 +192,7 @@ export class Reactions {
   finish(a) {
     if (a.person) { a.person.dispose(); a.person = null; }
     if (a.m.driver) { a.m.driver.group.visible = true; a.m.driver.person.turnHead(0, 0); }
-    a.m.driverOut = false; a.m.react = null; a.done = true;
+    a.m.driverOut = false; a.m.react = null; a.m.halt = false; a.done = true;
   }
   // where to stand: by your driver's door when you're in the car, in front of you when you're on foot
   target(a, P) {

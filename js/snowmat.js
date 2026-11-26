@@ -1,4 +1,5 @@
-// Materials for the snow's pits and banks (winter edition, see pits.js), shared by fx.js and terrain.js.
+// Materials for the plough's banks along the roads (winter edition, see pits.js / worker.js), for terrain.js.
+// (The grooves in the snow are no geometry any more: snowdeform.js, drawn by the ground's own shader.)
 import * as THREE from 'three';
 import { LIT, CLOUD } from './flora.js';
 
@@ -6,8 +7,8 @@ import { LIT, CLOUD } from './flora.js';
 const HOLD = { cloudHere: { value: 1 } };
 export function setSnowCloudHere(u) { HOLD.cloudHere = u; }
 
-// The sun on a pit's walls and a bank goes behind the same drifting clouds as on the ground round them
-// (terrain.js does the same to the ground), or they'd shine out of the shade as bright strips.
+// The sun on a bank goes behind the same drifting clouds as on the ground round it (terrain.js does the same to
+// the ground), or it would shine out of the shade as a bright strip.
 function underClouds(m) {
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, { uCloudTex: LIT.uCloudTex, uCloudAmt: LIT.uCloudAmt, uCloudP: LIT.uCloudP, uCloudHere: HOLD.cloudHere,
@@ -24,16 +25,7 @@ function underClouds(m) {
 let M = null;
 export function snowMats() {
   return M ||= {
-    // the lid: no colour, only depth, at the snow's surface over a pit
-    lid: new THREE.ShaderMaterial({
-      colorWrite: false, depthWrite: true, depthTest: true, side: THREE.DoubleSide,
-      vertexShader: 'void main(){ gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); }',
-      fragmentShader: 'void main(){ gl_FragColor = vec4(0.); }',
-    }),
-    // a pit's inside and the banks: snow, lit like the ground; the colours come with the vertices
-    inner: underClouds(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide })),
+    // the banks: snow, lit like the ground; the colours come with the vertices
     bank: underClouds(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide })),
   };
 }
-// drawing order: pit insides, then lids, then the ground (terrain.js, -3), then everything else (0)
-export const ORDER_IN = -5, ORDER_LID = -4;

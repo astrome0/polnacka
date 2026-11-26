@@ -1,6 +1,6 @@
 // Bakes chunks off the main thread: heights, normals, albedo, crop tufts, scattered objects.
 import { CHUNK, KIND, OBJ, SUN_AZ, height, heightMesh, surface, objects, hash2, noise, roadAt, waterAt, bridges, forestType, forestClearing, trackDist, FOREST, SEASON, waysIn, bankAt } from './world.js';
-import { writePit, grooveCorners, LID_V, PIT_V, BANK, SNOW, SLUSH, SLUSH_HI, RUT_EARTH, RUT_DIRT } from './pits.js';
+import { BANK, SNOW, SLUSH, SLUSH_HI } from './pits.js';
 
 const SHADE = { [OBJ.BEECH]: [7, 0.45], [OBJ.SPRUCE]: [4.5, 0.42], [OBJ.BIRCH]: [3.8, 0.28], [OBJ.OAK]: [9, 0.5], [OBJ.BUSH]: [3, 0.34], [OBJ.BARN]: [7, 0.4], [OBJ.HOUSE]: [6.5, 0.4], [OBJ.CHURCH]: [10, 0.4], [OBJ.CRAG]: [1.3, 0.38], [OBJ.PINE]: [2.4, 0.4], [OBJ.SNAG]: [1.1, 0.18] };
 // tuft placement per surface: [atlas cell, height, width, chance]
@@ -295,33 +295,21 @@ function bake(cx, cz, near, lite) {
       }
       (w.road ? roads : ruts).push(s);
     }
-    let np = 0;
-    for (const s of ruts) np += 2 * (s.length - 1);
-    if (np) {
-      const lid = new Float32Array(np * LID_V * 3), pos = new Float32Array(np * PIT_V * 3), nor = new Float32Array(np * PIT_V * 3), col = new Float32Array(np * PIT_V * 3);
-      // Worn down to the frozen earth by everyone before you: wide, deep, the floor churned soil and dirty snow in
-      // stretches of a few metres, the walls dirtied toward it. (A fresh groove of your own, fx.js, is clean white.)
-      // The walls are worn into slopes, packed grey at the top and smeared with soil toward the floor.
-      const WALL_LO = [0.06, 0.046, 0.036], WALL_HI = [0.27, 0.27, 0.3];
-      // (a piece that runs out of this chunk goes on in the next one: no wall across it there, only where the
-      // track itself ends)
-      const atEdge = c => c.x < ox + 1.2 || c.x > ox + CHUNK - 1.2 || c.z < oz + 1.2 || c.z > oz + CHUNK - 1.2;
-      let i = 0;
+    // Worn down to the frozen earth by everyone before you: two ruts per track, wide and deep, their floors churned
+    // soil and dirty snow by turns. Sent as chains of points [x, z, depth, dirt, ...]; the main thread lays them into
+    // the snow's height map (snowdeform.js) with the fresh grooves, so the two meet and cross as one relief.
+    if (ruts.length) {
+      const chains = [];
       for (const s of ruts) for (const side of [-1, 1]) {
-        let prev = null;
-        for (let k = 0; k < s.length; k++) {
-          const c = s[k], x = c.x + c.nx * 0.95 * side, z = c.z + c.nz * 0.95 * side, sn = surface(x, z).snow || 0;
-          // (the floor's colour at each point, so it changes smoothly along the way, never in blocks)
+        const c = new Float32Array(s.length * 4);
+        s.forEach((p, k) => {
+          const x = p.x + p.nx * 0.95 * side, z = p.z + p.nz * 0.95 * side, sn = surface(x, z).snow || 0;
           const t = Math.min(1, Math.max(0, 0.3 + 0.75 * noise(x * 0.22 + side * 3.1, z * 0.22 - 1.7) + 0.2 * noise(x * 0.9, z * 0.9)));
-          const cur = { x, y: height(x, z) + sn, z, nx: c.nx, nz: c.nz, d: sn * 0.94, fc: RUT_EARTH.map((e, m) => e + (RUT_DIRT[m] - e) * t) };
-          if (prev) {
-            const [q, f] = grooveCorners(prev, cur, 0.36, 0.66);
-            writePit(lid, i * LID_V, pos, nor, col, i * PIT_V, q, f, k === 1 && !atEdge(s[0]), k === s.length - 1 && !atEdge(s[k]), [prev.fc, prev.fc, cur.fc, cur.fc], 0.04, WALL_LO, WALL_HI, 0.4); i++;   // (a track is smooth: a thinner lip)
-          }
-          prev = cur;
-        }
+          c.set([x, z, sn * 0.94, 1 - 0.55 * t], k * 4);
+        });
+        chains.push(c); list.push(c.buffer);
       }
-      msg.ruts = { lid, pos, nor, col }; list.push(lid.buffer, pos.buffer, nor.buffer, col.buffer);
+      msg.ruts = chains;
     }
     let nv = 0, ni = 0;
     for (const s of roads) { nv += 2 * s.length * BANK.length; ni += 2 * (s.length - 1) * (BANK.length - 1) * 6; }

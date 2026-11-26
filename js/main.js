@@ -30,6 +30,7 @@ import { height, ground, surface, snowTop, isForest, waterAt, serpentine, marshN
 // The winter edition: js/winter.js, uploaded for the holidays and deleted after. When it's there it changes
 // the land (world.js SEASON) here and in the bake workers, and gets the game to set up the rest (WINTER.main).
 const WINTER = await import('./winter.js').catch(() => null);
+import * as DEF from './snowdeform.js';
 
 const $ = id => document.getElementById(id);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -683,11 +684,14 @@ function waterFrame(dt, wading, speed) {
   if (brookT <= 0) { brookT = 0.25; const f = focus(), w = waterAt(f.x, f.z); brook = w.on && w.kind !== 4 ? clamp(1 - w.edge / 10, 0, 1) * (w.kind === 1 ? 0.6 : 1) * (0.5 + w.foam) : 0; }
   audio.water(brook, wet > 0.03 ? Math.min(1, speed / 16 + wet * 0.4) : 0);
 }
+// A season's own game (js/winter.js main(), through window.game.hooks): tick(dt) every frame you play,
+// solids(list, at) adds what a walker bumps into. Empty without it.
+const hooks = { tick: null, solids: null, air: null };
 // ---- out of the car --------------------------------------------------------------------------
 const walker = new Walker(), footSolids = [], footIn = { fwd: 0, side: 0, run: false, jump: false };
 // in snow every step leaves a boot print, left and right a hand apart (winter edition)
 walker.onStep = left => {
-  if (!WINTER) return;
+  if (!WINTER || walker.noPrint) return;   // (noPrint: walking in the groove behind a snowball, snowman.js)
   const p = walker.pos, s = surface(p.x, p.z);
   if ((s.snow || 0) < 0.02) return;
   const vx = walker.v.x, vz = walker.v.z, d = Math.hypot(vx, vz) || 1, o = left ? 0.11 : -0.11;
@@ -756,6 +760,7 @@ function footFrame(dt) {
   }
   const p = walker.pos;
   terrain.nearby(p.x, p.z, 6, footSolids);
+  hooks.solids?.(footSolids, p);   // (a season's own things you bump into: winter.js's snowballs)
   walker.step(dt, footIn, footSolids, G.veh, G.moon ? 2.2 : 9.81, (d, f, t, g, q) => audio.burst(d, f, t, g, q));
   // feet bend the crop they walk through
   footStampT -= dt;
@@ -1141,6 +1146,7 @@ function weatherFrame(dt) {
   windFrame(dt);
   hailFrame(dt, flash * near);
   tornadoFrame(dt);
+  hooks.air?.(dt, airHere);   // (a season's own air, last: winter's blizzard thickens the haze, blizzard.js)
   if (G.rain > 0.05 && G.mode === 'play' && !WINTER) {
     const n = G.rain * dt * (Q.rain > 5000 ? 110 : 60);
     for (let k = n; k > Math.random(); k -= 1) {
@@ -1370,6 +1376,7 @@ function tick(dt) {
     if (drone.view !== G.dWas) { G.dWas = drone.view; updateCabinView(); if (!drone.view) { camera.fov = G.onFoot ? 74 : camera.fov; camera.updateProjectionMatrix(); head.vLast.copy(G.veh.v); } }
     deck.update(dt);
     feelFrame(dt);
+    hooks.tick?.(dt);
     traffic.parked = G.onFoot ? G.veh.pos : null;
     traffic.car = G.veh;
     traffic.update(dt, G.onFoot ? walker : G.veh);
@@ -1383,6 +1390,7 @@ function tick(dt) {
     if (G.mode === 'play') droneHud.update(dt, camera, { rain: G.rain, onFoot: G.onFoot });
     const f = focus();
     terrain.update(f.x, f.z);
+    if (WINTER) DEF.follow(f.x, f.z);   // (the snow's height map round you, snowdeform.js: the grooves in it)
     // most of the shadow map lies ahead, where you're looking
     camera.getWorldDirection(tmpV); tmpV.y = 0;
     tmpV2.copy(f).addScaledVector(tmpV.normalize(), sky.span * 0.55);
@@ -1461,5 +1469,6 @@ document.querySelector('.card').classList.add('on');
 requestAnimationFrame(frame);
 
 // test hook: the Browser pane throttles rAF, so tests pump frames by hand
-window.game = { saveMore, lookBy, toast, drone, deck, setDeck, clouds, tornadoes, torView, race, beginRace, fxaa, setQuality, scenePass, get mirror() { return { rt: mirrorRT, cam: mirrorCam, mat: mirrorMat, renderMirror, Q }; }, G, keys, tick, render, terrain, walker, getOut, getIn, rain, cycleWeather, weather, traffic, sky, renderer, camera, scene, setHour, setWeather, fx, pick, start, toMenu, THREE };
+window.game = { saveMore, lookBy, toast, drone, deck, setDeck, clouds, tornadoes, torView, race, beginRace, fxaa, setQuality, scenePass, get mirror() { return { rt: mirrorRT, cam: mirrorCam, mat: mirrorMat, renderMirror, Q }; }, G, keys, tick, render, terrain, walker, getOut, getIn, rain, cycleWeather, weather, traffic, sky, renderer, camera, scene, setHour, setWeather, fx, pick, start, toMenu, THREE, hooks, audio };
+if (WINTER) DEF.init(renderer);
 WINTER?.main?.(window.game);

@@ -219,4 +219,8 @@ export async function main(game) {
   Object.assign(SUNNY, { elev: 13, sun: [2.6, 2.35, 2.0], sunI: SUNNY.sunI * 0.85, hemiSky: [0.64, 0.76, 1.04] });
   const G = game.G;
   game.sky.update(G.hour ?? 10, G.rain ?? 0, G.fog ?? 0, true);
+  // snowballs and snowmen (js/snowman.js: three.js, so only here on the main thread, never in a worker)
+  if (game.hooks) (await import('./snowman.js')).snowman(game);
+  // and the blizzard: whiteouts, powder blown along the ground, drifts across the roads (js/blizzard.js)
+  if (game.hooks) (await import('./blizzard.js')).blizzard(game);
 }

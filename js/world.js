@@ -383,9 +383,11 @@ export function height(x, z) { locate(x, z); return wetHeight(x, z, dryHeight(x,
 export function heightMesh(x, z) { locate(x, z); return wetHeight(x, z, dryHeight(x, z), true); }
 // for something at height y: under a bridge the ground is the river bed
 export function ground(x, z, y) {
-  const h = height(x, z);
+  let h = height(x, z);
   // the plough's bank along the asphalt (winter): packed slush and snow, it holds a wheel and a boot
   if (SEASON.plough) { const b = bankHere(); if (b > 0.02) return h + b * 0.92; }
+  // a snowdrift blown across the road in a blizzard (js/blizzard.js, main thread only): it carries you too
+  if (SEASON.drift) { const d = SEASON.drift(x, z); if (d > 0.005) return h + d; }
   // a frozen season (js/winter.js): still water (bog pools, ditches) carries you on its ice
   if (SEASON.frozen) { const s = nearest(); if (s && (s.kind === 4 || s.kind === 3) && s.d < s.w && s.lvl > h && !(y < s.lvl - 0.6)) return s.lvl; }
   return decked && y < h - 0.8 ? bedH : h;
@@ -1127,7 +1129,7 @@ function bankHere() {
   return SEASON.plough(md, L.mainAlong);
 }
 export function bankAt(x, z) { height(x, z); return bankHere(); }
-export const SEASON = { plough: null, surface: null, name: '', noTuft: null, noMushrooms: false, leafAtlas: null, leafSnow: false, frozen: false, cropAtlas: null };
+export const SEASON = { plough: null, drift: null, surface: null, name: '', noTuft: null, noMushrooms: false, leafAtlas: null, leafSnow: false, frozen: false, cropAtlas: null };
 const SI = { bank: 0, md: 0, pd: 0, up: 1, edge: 1e4, water: 0, ms: 0, va: 0, baked: false, cell: 0 };   // (cell: what the land round it is)
 // a bog pool: round some of them a belt of reed and reedmace standing out into the water up to knee deep,
 // elsewhere the sedge runs right down to the edge; under the water soft black peat

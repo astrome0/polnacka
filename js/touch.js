@@ -78,6 +78,9 @@ function init() {
   tapBtn('@sound', 'small x7', all, 'KeyM', 'Sound');
   button('@move', 'small x8', all, () => { releaseAll(); layout.start(); }, null, 'Move the buttons');
 
+  // a season's own buttons (js/winter.js → snowman.js: throw, scoop, roll) are added through this, if it's there
+  window.touchUI = { button, keyBtn, tapBtn };
+
   // ───────── tilt control (phone as a steering wheel) ─────────
   // Gravity from the motion sensors says how far the phone is turned like a wheel and how far it leans forward.
   // main.js reads window.tilt: steer −1…1 (left is +, the same as the A key) and, while pedals is on,
